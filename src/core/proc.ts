@@ -25,16 +25,19 @@ export function cleanEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv 
 }
 
 const runnable = (f: string): boolean => { try { accessSync(f, constants.X_OK); return statSync(f).isFile(); } catch { return false; } };
+/** Where each program was found. Looking through all of PATH takes up to 80 ms on Windows, and the screen stands still meanwhile. */
+const found = new Map<string, string>();
 export function which(cmd: string): string | null {
   if (isAbsolute(cmd)) return runnable(cmd) ? cmd : null;
-  const env = cleanEnv();
+  const env = cleanEnv(), place = [cmd, process.env.PATHEXT, ...Object.keys(env).filter((k) => k.toLowerCase() === 'path').map((k) => env[k])].join('\n'), last = found.get(place);
+  if (last && runnable(last)) return last;
   const pathKey = Object.keys(env).find((k) => k.toLowerCase() === 'path') ?? 'PATH';
   const known = WIN ? (process.env.PATHEXT ?? '.EXE;.CMD;.BAT').split(';') : [];
   const exts = !WIN || known.some((x) => x && cmd.toLowerCase().endsWith(x.toLowerCase())) ? [''] : known;
   for (const dir of (env[pathKey] ?? '').split(delimiter)) {
     // "." or "bin" on PATH would mean a folder inside whatever project is open.
     if (!isAbsolute(dir)) continue;
-    for (const ext of exts) { const f = join(dir, cmd + ext); if (runnable(f)) return f; }
+    for (const ext of exts) { const f = join(dir, cmd + ext); if (runnable(f)) { found.set(place, f); return f; } }
   }
   return null;
 }
@@ -79,6 +82,8 @@ export function start(cmd: string, args: string[], o: { cwd: string; env?: Recor
   return p;
 }
 
+/** The exit code when a program was stopped because it took too long. */
+export const TOO_LATE = 124;
 export interface RunResult { code: number; out: string; err: string }
 
 export function run(cmd: string, args: string[], o: { cwd: string; ms?: number; input?: string; signal?: AbortSignal; shell?: boolean; env?: Record<string, string> }): Promise<RunResult> {
@@ -93,7 +98,7 @@ export function run(cmd: string, args: string[], o: { cwd: string; ms?: number; 
     p.stderr.on('data', (d: Buffer) => { if (err.length < cap) err += d.toString('utf8'); });
     const finish = (code: number, extra = ''): void => { if (done) return; done = true; clearTimeout(timer); live.delete(p); o.signal?.removeEventListener('abort', onAbort); resolve({ code, out, err: err + extra }); };
     const onAbort = (): void => { killTree(p); finish(130, '\nstopped'); };
-    const timer = setTimeout(() => { killTree(p); finish(124, `\ntimed out after ${Math.round((o.ms ?? 60_000) / 1000)}s`); }, o.ms ?? 60_000);
+    const timer = setTimeout(() => { killTree(p); finish(TOO_LATE, `\ntimed out after ${Math.round((o.ms ?? 60_000) / 1000)}s`); }, o.ms ?? 60_000);
     o.signal?.addEventListener('abort', onAbort);
     p.on('error', (e) => finish(127, e.message));
     p.on('close', (c) => finish(c ?? 1));

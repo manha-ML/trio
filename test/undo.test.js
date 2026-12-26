@@ -7,7 +7,7 @@ import { DEFAULTS, Team, V, brain, make } from './helpers/shop.js';
 
 /** Merge one run, then start trio again, so /undo has to find the merge on disk. */
 async function merged(answer = 'y') {
-  const t = await make({}, { 'Bring the result': 'm' });
+  const t = await make({}, { 'to this branch': 'p' });
   const start = t.repo.g('rev-parse', 'HEAD').trim();
   await t.team.start(() => t.team.team('Build a shop'));
   assert.equal(t.team.run.status, 'merged', t.text());

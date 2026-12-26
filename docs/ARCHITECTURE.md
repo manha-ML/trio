@@ -32,7 +32,15 @@ Look-only steps: the vendor is started without writing tools (Claude), in a read
 
 `core/reach.ts` finds the paths a command names (`~`, `$HOME`, full paths, `..`), so a command cannot reach outside the project where a vendor's own read tool would have to ask. `secretFile` in `core/risk.ts` is the one list of secret files, for tools, commands and commits.
 
-"Always" is remembered per command. Every part of a line has to be covered or only look, and inline code such as `node -e` can never be covered.
+`core/risk.ts` recognises risks. `core/auto.ts` answers two questions about them. `stops`: does auto mode have to ask? Only before something is deleted, before keys and logins, and when a command cannot be read. A risk it does not know stops it, and one it knows goes on only when every part of the line that causes it is understood. `serious` is stricter and decides how long "don't ask again" may last in the other modes, which ask about every risk.
+
+A task works in its own copy under `~/.trio/wt`. In auto mode, an AI there that changes your real folder or another copy is refused with a message, not a question, because the same files are in its own copy.
+
+What a user types or pastes onto a question never picks an answer: it goes to the text field. `/btw` is one read-only turn with its own session; its label may not raise a question, and it is not saved in the shared chat.
+
+"Don't ask again" has two kinds of rule. `cmd:npm test` covers that command with more options; every part of a line has to be covered or only look. `exact:` covers one whole line, word for word, and is the only kind for a risky command, for inline code such as `node -e` and for a line with several new commands. Rules for the project are in `~/.trio/projects/<id>/allowed.json`; serious ones last until trio closes, and secrets, administrator rights, hidden code and other folders are never remembered. A command that holds a key is not saved.
+
+A long command is checked a few lines at a time, because the rules get slow on long lines. One that is still too long is not guessed about: it asks.
 
 The risk rules in `core/risk.ts` are a seat belt, not a sandbox. A determined script can hide what it does. Approved check commands run code the AIs wrote.
 
@@ -42,7 +50,7 @@ A downloaded project can carry settings that run commands. So Claude is started 
 
 Windows looks for programs in the current folder first. `core/proc.ts` starts every program by its full path, ignores relative entries in PATH, and passes that rule on to `.cmd` launchers.
 
-git starts programs named in `.git/config` and `.git/hooks`. `core/git.ts` switches hooks, the file monitor and outside diff programs off for trio's own calls. They stay on for the merge into your branch and for `/undo`. Filters (Git LFS, git-crypt) also stay on: without them trio would commit wrong or unencrypted files.
+git starts programs named in `.git/config` and `.git/hooks`. `core/git.ts` switches hooks, the file monitor and outside diff programs off for trio's own calls. They stay on where your own branch changes, for a push and for `/undo`. Filters (Git LFS, git-crypt) also stay on: without them trio would commit wrong or unencrypted files.
 
 ## 4. Fairness is built in, not requested
 
@@ -50,7 +58,8 @@ git starts programs named in `.git/config` and `.git/hooks`. `core/git.ts` switc
 |---|---|
 | Copying the first answer | proposals are written in parallel and hidden |
 | Preferring your own brand | names are hidden, order is shuffled, nobody scores itself |
-| The manager favouring itself | the manager may not assign tasks; a formula does |
+| The manager favouring itself | the manager may not assign tasks; a formula does, and a tie is a draw from the task's text, not the order of a list |
+| One model for everything | when the user left the model open, each AI picks from its account's live list for each task and sees the results per model |
 | Grading your own work | the reviewer is always another AI, and is not told who wrote it |
 | Bragging | bids count for 50%, real results 35%, fair load 15% |
 | A reviewer waving something through | serious findings hold work back whatever the verdict says, and an unknown severity counts as serious |
@@ -64,15 +73,25 @@ Hidden names reduce bias. They do not remove it: a model may still recognise its
 
 A plan is rejected by code if a task is size L, has no acceptance checks, depends on something missing, or waits in a circle. Tasks that touch the same files never run together. Each AI has one task at a time.
 
+A task that only finds something out (`read_only`) has no change to review, so another AI checks its report instead, and the next tasks get to read it. A normal task that ends without a change goes the same way: the reviewer says whether that is right.
+
 If work is not accepted after 3 rounds, another AI takes over. If that fails too, you decide. If an AI reaches its plan limit, its task moves with the half-finished code.
 
 ## 6. git worktrees for isolation
 
-Each task gets its own branch and folder under `~/.trio/wt`. The user's folder is untouched until `/merge`. The path is short because Windows limits path length, and outside the project so linters and test runners do not find it.
+Each task gets its own branch and folder under `~/.trio/wt`. The user's folder is untouched until the last step. The path is short because Windows limits path length, and outside the project so linters and test runners do not find it.
 
-Commits on trio's own branches skip your hooks. The final merge into your branch does not.
+Commits on trio's own branches skip your hooks.
 
-`/undo` takes the last merge back. If it is still the newest commit and was not pushed, the branch moves back with `git reset --keep`, which refuses rather than lose uncommitted work. Otherwise a new commit reverses the merge, so nobody's history changes.
+The last step is `engine/finish.ts`, and only trio's own code runs there. `look` collects what the question shows and changes nothing. `land` makes one commit from the reviewed files with `git commit-tree`, on top of the commit the work started from, so the steps in between never leave the computer. The branch only moves forward. A push names exact branches, is never forced, and with main in it goes out as a whole or not at all (`--atomic`). `pre-push` hooks run; `pre-commit` hooks do not, because they could change files after the review. The reviewed commit is saved with the run, and anything else is refused. The branch comes from the user's own words, then from the manager's work order, but a name only the manager wrote always needs a yes. `engine/wish.ts` reads those words, and when it is not sure, the question stays.
+
+The code on screen comes from what each vendor's program reports after an edit worked (`onChange`), so it costs no extra turn and no extra git call. `core/change.ts` turns the three forms into one. Key-shaped text is removed, secret files show only their name, and none of it goes into the saved chat or the log.
+
+What moves on screen is always shorter than the window, also for a single frame, or the terminal jumps: the typing box lays out the part above it together with itself. While a question is in front, `Store.hear` holds new lines back (they are saved at once) and the work area keeps its size, so the question stands still.
+
+Work copies share one git store with the project, so a branch moved there moves in the project too. `reaching` in `core/risk.ts` finds the commands that go further than the copy: a push, a pull request, a tag, another branch. A commit or a new branch stays in the copy and is a normal command. In auto mode `against` in `engine/wish.ts` decides with your own words what still needs a yes: a push you ruled out, and your main branch when you did not name it. In the other modes each one asks. When the team pushed early, `look` finds that commit in the reviewed work and `land` puts the rest on top. All this reads commands, not scripts: a project script that pushes by itself is not recognised. Before a push or a pull request, `leaks` in `engine/finish.ts` lists every commit no server has yet, plus what the same command would commit, and the gate asks when a key or login is in it. No saved yes covers that.
+
+`/undo` takes the last work back out. If it is still the newest commit and was not pushed, the branch moves back with `git reset --keep`, which refuses rather than lose uncommitted work. Otherwise a new commit reverses the merge, so nobody's history changes.
 
 ## 7. Plain files, no database and no vector database
 
@@ -100,6 +119,10 @@ The blanking is pattern-based. It catches the common key formats, not every poss
 ## 10. Models are never hardcoded
 
 `/manager`, `/advisor` and `/model` read the live list from each program, with the efforts each model supports. New models appear on the day your account gets them.
+
+## 11. One file holds every colour
+
+`ui/theme.ts` names each colour by its job, for dark, light and 256-colour terminals. `ui/depth.ts` decides once what the terminal can show, and `ui/load.ts` loads the screen libraries with that answer, so they cannot pick colours of their own. It also takes the fast build of React and then puts your own `NODE_ENV` back, so the programs trio starts never notice. `ui/ansi.ts` turns the colours of git, other tools and the AIs into trio's. `test/theme.test.js` checks the forbidden hues, the contrast on every background, and that nothing else reaches the screen. `node scripts/theme-sample.js` prints all of them.
 
 ## Known limits
 

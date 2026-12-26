@@ -85,7 +85,7 @@ test('the three real programs plan, build in parallel, review each other and mer
   const g = await mockGemini(script('gemini', (f, c) => ({ tool: 'write_file', input: { file_path: join(dirOf(task[f]), f), content: c } }), (command) => ({ tool: 'run_shell_command', input: { command, description: 'x' } })));
   mkdirSync(join(home, 'codex')); writeFileSync(join(home, 'codex', 'config.toml'), codexConfig(o.url));
   mkdirSync(join(home, '.gemini')); writeFileSync(join(home, '.gemini', 'settings.json'), JSON.stringify({ security: { auth: { selectedType: 'gemini-api-key' }, folderTrust: { enabled: false } }, privacy: { usageStatisticsEnabled: false }, general: { disableAutoUpdate: true } }));
-  const host = new ScriptHost({ 'Bring the result': 'm' }), events = [];
+  const host = new ScriptHost({ 'to this branch': 'p' }), events = [];
   const cfg = structuredClone(DEFAULTS); delete cfg.manager.effort; delete cfg.advisor.effort;
   team = new Team(cfg, repo.dir, host, 'edits', (gate) => ({
     claude: new ClaudeAgent(gate, [bin('claude')], { ANTHROPIC_BASE_URL: a.url, ANTHROPIC_API_KEY: 'test', CLAUDE_CONFIG_DIR: join(home, 'claude') }),
@@ -101,6 +101,9 @@ test('the three real programs plan, build in parallel, review each other and mer
   team.dispose(); a.close(); o.close(); g.close();
   assert.equal(team.run.status, 'merged', text);
   assert.deepEqual(['a', 'b', 'c'].map((f) => readFileSync(join(repo.dir, `${f}.txt`), 'utf8').trim()), ['made by claude', 'made by gpt', 'made by gemini']);
+  const code = events.filter((e) => e.t === 'code'); for (const [v, f] of [['claude', 'a.txt'], ['gpt', 'b.txt'], ['gemini', 'c.txt']]) assert.ok(code.some((e) => e.who === v && e.changes[0].path === f && e.changes[0].lines.join() === `+made by ${v}`), `the code of ${v} is on screen: ${JSON.stringify(code)}`);
+  const ran = events.filter((e) => e.t === 'tool' && e.who === 'gpt' && /^Run /.test(e.text)).map((e) => e.text); assert.ok(ran.every((x) => !/powershell|bash|zsh/i.test(x)), `the command itself is shown, not the shell around it: ${ran}`);
+  for (const u of team.spending()) assert.ok(u.ms > 0 && (u.vendor === 'gemini' || u.tokens >= 25), `the tokens of ${u.vendor} are counted: ${JSON.stringify(team.spending())}`);
   assert.equal(host.asked.filter((x) => x.startsWith('approve')).length, 3, `each command should have asked once:\n${host.asked.join('\n')}`);
   assert.ok(!existsSync(join(process.env.TRIO_HOME, 'wt', team.run.id, 'main')));
 });

@@ -1,3 +1,4 @@
+import type { Change } from './change.js';
 export type Vendor = 'claude' | 'gpt' | 'gemini';
 export const VENDORS: readonly Vendor[] = ['claude', 'gpt', 'gemini'];
 export const NAMES: Record<Vendor, string> = { claude: 'Claude', gpt: 'GPT', gemini: 'Gemini' };
@@ -9,7 +10,7 @@ export const MODE_HELP: Record<Mode, string> = {
   plan: 'read and discuss only, nothing is changed',
   ask: 'every edit and every command asks you first',
   edits: 'file edits run, commands ask you',
-  auto: 'works on its own, risky actions still ask you',
+  auto: 'works on its own, asks only before it deletes data',
   yolo: 'nothing asks you (start with --yolo to unlock)',
 };
 
@@ -35,20 +36,21 @@ export interface ActionRequest {
 export interface Verdict { allow: boolean; message?: string }
 
 export interface ModelInfo { id: string; name: string; note?: string; efforts: string[]; isDefault?: boolean }
-export interface AuthState { installed: boolean; signedIn: boolean; subscription: boolean; plan?: string; version?: string; problem?: string }
+export interface AuthState { installed: boolean; signedIn: boolean; subscription: boolean; plan?: string; version?: string; problem?: string; /** its program did not answer in time, so nobody knows if you are signed in */ noAnswer?: boolean }
 export interface QuotaLine { name: string; usedPercent?: number; resetsAt?: number; text?: string }
 
 export type TrioEvent =
   | { t: 'phase'; title: string; detail?: string }
   | { t: 'msg'; who: Vendor | 'trio' | 'you'; role?: string; text: string }
   | { t: 'tool'; who: Vendor; label: string; text: string }
+  | { t: 'code'; who: Vendor; label: string; /** the places in one file */ changes: Change[] }
   | { t: 'notice'; level: 'info' | 'ok' | 'warn' | 'error'; text: string }
   | { t: 'tick' };
 
-export interface Choice { key: string; label: string }
+export interface Choice { key: string; label: string; /** what is set today */ now?: boolean; /** what trio recommends, with the reason if there is one worth saying */ best?: boolean | string; /** choosing this asks for your own words next, so text pasted onto the question goes there */ text?: boolean }
 /** Everything the engine needs from whoever is sitting in front of it: the terminal UI, or a headless run. */
 export interface Host {
-  approve(req: ActionRequest, opts: { risky?: string; canRemember: boolean; /** what "always" would cover, in words */ always?: string }): Promise<{ allow: boolean; remember?: boolean; message?: string }>;
+  approve(req: ActionRequest, opts: { risky?: string; canRemember: boolean; /** what "don't ask again" would cover, in words */ always?: string; /** how long that lasts */ scope?: 'project' | 'session' }): Promise<{ allow: boolean; remember?: boolean; message?: string }>;
   choose(question: string, choices: Choice[], body?: string): Promise<string>;
   text(question: string): Promise<string>;
 }

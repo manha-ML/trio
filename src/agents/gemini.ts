@@ -1,16 +1,18 @@
+import { compare, whole } from '../core/change.js';
 import { tmpdir } from 'node:os';
-import { run, which } from '../core/proc.js';
+import { run, TOO_LATE, which } from '../core/proc.js';
 import { VERSION } from '../core/version.js';
 import type { ActionKind, AuthState, ModelInfo, QuotaLine } from '../core/types.js';
-import { Agent, short, StoppedError, toError, type TurnOpts, type TurnResult } from './base.js';
-import { Rpc, RpcError } from './rpc.js';
+import { Agent, orStopped, short, StoppedError, toError, type TurnOpts, type TurnResult } from './base.js';
+import { Connection, NoAnswer, Rpc, RpcError } from './rpc.js';
 
 type Json = Record<string, unknown>;
 interface Opt { value: string; name: string; description?: string | null }
 interface ConfigOption { id: string; name: string; type: string; category?: string | null; currentValue?: unknown; options?: (Opt | { options: Opt[] })[] }
 interface OldModels { currentModelId: string; availableModels: { modelId: string; name: string; description?: string | null }[] }
 interface Session { id: string; options: ConfigOption[]; modes: { id: string }[]; models: OldModels | null }
-interface ToolCall { toolCallId: string; title?: string | null; kind?: string | null; locations?: { path: string }[] | null; content?: Json[] | null; rawInput?: unknown }
+interface ToolCall { toolCallId: string; status?: string | null; title?: string | null; kind?: string | null; locations?: { path: string }[] | null; content?: Json[] | null; rawInput?: unknown }
+const diffsOf = (c: ToolCall): { path: string; oldText?: string | null; newText: string }[] => (c.content ?? []).filter((x) => x.type === 'diff') as unknown as { path: string; oldText?: string | null; newText: string }[];
 interface Live { o: TurnOpts; all: string; last: string; tools: Map<string, ToolCall> }
 
 /**
@@ -19,25 +21,20 @@ interface Live { o: TurnOpts; all: string; last: string; tools: Map<string, Tool
  */
 export class GeminiAgent extends Agent {
   readonly vendor = 'gemini' as const;
-  private rpc: Rpc | null = null;
-  private ready: Promise<Rpc> | null = null;
   private live = new Map<string, Live>();
   private sessions = new Map<string, Session>();
   private canResume = false;
 
-  private connect(): Promise<Rpc> {
-    if (this.ready && this.rpc && !this.rpc.dead) return this.ready;
-    const args = this.command.length > 1 ? this.command.slice(1) : ['acp'];
-    const rpc = new Rpc(this.command[0]!, args, tmpdir(), this.env, {
+  readonly line = new Connection(
+    () => new Rpc(this.command[0]!, this.command.length > 1 ? this.command.slice(1) : ['acp'], tmpdir(), this.env, {
       onNotify: (m, p) => { if (m === 'session/update') this.update(p); },
       onRequest: (m, p) => this.request(m, p),
       onExit: () => { this.sessions.clear(); },
-    });
-    this.rpc = rpc;
-    this.ready = rpc.call<{ agentCapabilities?: { sessionCapabilities?: { resume?: unknown } } }>('initialize', { protocolVersion: 1, clientInfo: { name: 'trio', title: 'Trio', version: VERSION }, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } }, 30_000)
-      .then((r) => { this.canResume = Boolean(r.agentCapabilities?.sessionCapabilities?.resume); return rpc; });
-    return this.ready;
-  }
+    }),
+    (rpc, ms) => rpc.call<{ agentCapabilities?: { sessionCapabilities?: { resume?: unknown } } }>('initialize', { protocolVersion: 1, clientInfo: { name: 'trio', title: 'Trio', version: VERSION }, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } }, ms)
+      .then((r) => { this.canResume = Boolean(r.agentCapabilities?.sessionCapabilities?.resume); }));
+  /** A program that stopped answering is closed, unless it is still working on something else. */
+  private lost(e: unknown): void { if (e instanceof NoAnswer && !this.live.size) this.dispose(); }
 
   private async open(rpc: Rpc, cwd: string, id?: string): Promise<Session> {
     const known = id ? this.sessions.get(id) : undefined;
@@ -74,8 +71,8 @@ export class GeminiAgent extends Agent {
   async turn(o: TurnOpts): Promise<TurnResult> {
     if (o.signal?.aborted) throw new StoppedError();
     try {
-      const rpc = await this.connect();
-      const s = await this.open(rpc, o.cwd, o.session);
+      const rpc = await orStopped(this.line.get(), o.signal);
+      const s = await orStopped(this.open(rpc, o.cwd, o.session), o.signal);
       // Always its strictest writing mode, so every action comes to trio's gate. trio's own mode decides.
       await this.set(rpc, s, 'mode', o.access === 'read' ? 'plan' : 'default');
       if (o.model && !(await this.set(rpc, s, 'model', o.model))) throw new Error(`Gemini does not offer the model "${o.model}" on your account. Use /model gemini to see the list.`);
@@ -89,11 +86,13 @@ export class GeminiAgent extends Agent {
         const r = await Promise.race([rpc.call<{ stopReason: string }>('session/prompt', { sessionId: s.id, prompt: [{ type: 'text', text: o.prompt }] }, 0), stopped]);
         if (r.stopReason === 'cancelled') throw new StoppedError();
         if (r.stopReason !== 'end_turn') throw new Error(`Gemini stopped early: ${r.stopReason}`);
+        const n = written(r as Json); if (n !== null) o.onTokens?.(n);
         if (l.last.trim()) o.onMessage?.(l.last.trim());
         return { text: l.last.trim() || l.all.trim(), session: s.id };
       } finally { this.live.delete(s.id); o.signal?.removeEventListener('abort', stop); }
     } catch (e) {
       if (e instanceof StoppedError) throw e;
+      this.lost(e);
       throw toError((e as Error).message);
     }
   }
@@ -104,6 +103,7 @@ export class GeminiAgent extends Agent {
     const s = this.sessions.get(p.sessionId as string);
     if (u.sessionUpdate === 'config_option_update' && s) s.options = u.configOptions as ConfigOption[];
     if (!l) return;
+    if (u.sessionUpdate === 'usage_update') { const n = written(u); if (n !== null) l.o.onTokens?.(n); }
     if (u.sessionUpdate === 'agent_message_chunk') {
       const c = u.content as { type: string; text?: string };
       if (c.type === 'text' && c.text) { l.all += c.text; l.last += c.text; l.o.onText?.(c.text); }
@@ -111,7 +111,10 @@ export class GeminiAgent extends Agent {
       const t = u as unknown as ToolCall, old = l.tools.get(t.toolCallId);
       const merged = { ...old, ...Object.fromEntries(Object.entries(t).filter(([, v]) => v !== null && v !== undefined)) } as ToolCall;
       l.tools.set(t.toolCallId, merged);
-      if (!old) { if (l.last.trim()) l.o.onMessage?.(l.last.trim()); l.last = ''; l.o.onTool?.(short(merged.title ?? merged.kind ?? 'tool', 160)); }
+      if (!old) { if (l.last.trim()) l.o.onMessage?.(l.last.trim()); l.last = ''; }
+      const title = short(merged.title ?? merged.kind ?? 'tool', 160), diffs = diffsOf(merged), edit = kindOf(merged.kind, diffs.length > 0) === 'edit';
+      if (!old) l.o.onTool?.(title, edit);
+      if (edit && merged.status === 'completed' && old?.status !== 'completed') l.o.onChange?.(diffs.flatMap((d) => (d.oldText ? compare(d.path, d.oldText, d.newText) : whole(d.path, d.newText, 'new'))), title);
     }
   }
 
@@ -123,7 +126,7 @@ export class GeminiAgent extends Agent {
     if (!l) return { outcome: { outcome: 'cancelled' } };
     const c = { ...l.tools.get(t.toolCallId), ...Object.fromEntries(Object.entries(t).filter(([, v]) => v !== null && v !== undefined)) } as ToolCall;
     const raw = (c.rawInput ?? {}) as Json;
-    const diffs = (c.content ?? []).filter((x) => x.type === 'diff') as { path: string; oldText?: string; newText: string }[];
+    const diffs = diffsOf(c);
     const kind = kindOf(c.kind, diffs.length > 0);
     const commandKey = Object.keys(raw).find((k) => /^(command|commandline|cmd|script)$/i.test(k.replace(/_/g, '')));
     const command = commandKey ? String(raw[commandKey]) : (c.title ?? '');
@@ -136,8 +139,8 @@ export class GeminiAgent extends Agent {
   }
 
   async models(): Promise<ModelInfo[]> {
-    const rpc = await this.connect();
-    const s = await this.open(rpc, tmpdir());
+    const rpc = await this.line.get();
+    const s = await this.open(rpc, tmpdir()).catch((e: unknown) => { this.lost(e); throw e; });
     const o = s.options.find((x) => x.category === 'model' || x.id === 'model');
     const e = s.options.find((x) => x.category === 'thought_level');
     const efforts = e ? flat(e).map((x) => x.name.toLowerCase()) : [];
@@ -146,8 +149,8 @@ export class GeminiAgent extends Agent {
   }
   async auth(): Promise<AuthState> {
     if (!which(this.command[0]!)) return { installed: false, signedIn: false, subscription: false };
-    const v = (await run(this.command[0]!, ['--version'], { cwd: tmpdir(), ms: 20_000 })).out.trim().split(/\s+/).pop() ?? '';
-    const r = await run(this.command[0]!, ['login', '--status'], { cwd: tmpdir(), ms: 30_000, env: this.env });
+    const [v, r] = await Promise.all([this.version(), run(this.command[0]!, ['login', '--status'], { cwd: tmpdir(), ms: 60_000, env: this.env })]);
+    if (r.code === TOO_LATE) return { installed: true, version: v, signedIn: false, subscription: false, noAnswer: true };
     const text = `${r.out} ${r.err}`;
     const paid = /api.?key|vertex|agent platform/i.test(text);
     return { installed: true, version: v, signedIn: r.code === 0, subscription: r.code === 0 && !paid, ...(r.code === 0 && paid ? { problem: 'signed in with an API key, which bills per use' } : {}) };
@@ -155,11 +158,25 @@ export class GeminiAgent extends Agent {
   async quota(): Promise<QuotaLine[]> {
     const r = await run(this.command[0]!, ['usage'], { cwd: tmpdir(), ms: 30_000, env: this.env });
     if (r.code !== 0) return [];
-    return r.out.split('\n').map((x) => x.trim()).filter(Boolean).slice(0, 8).map((x) => ({ name: '', text: short(x, 100) }));
+    return quotaIn(r.out);
   }
-  override dispose(): void { this.rpc?.close(); this.rpc = null; this.ready = null; this.sessions.clear(); }
+  override dispose(): void { this.line.close(); this.sessions.clear(); }
 }
 
+/** Lines such as "Gemini Models<tab>Weekly Limit Remaining<tab>80%<tab>2027-01-02T17:26:50Z". What does not look like that is shown as it is. */
+export function quotaIn(out: string): QuotaLine[] {
+  return out.split('\n').map((x) => x.trim()).filter(Boolean).slice(0, 8).map((x) => {
+    const [group = '', what = '', much = '', until = ''] = x.split('\t').map((y) => y.trim()), kind = /^(.*?)\s*(?:limit\s*)?(remaining|used)$/i.exec(what), n = /^(\d+(?:\.\d+)?)%$/.exec(much), at = Date.parse(until);
+    if (!kind || !n) return { name: '', text: short(x.replace(/\t+/g, '  '), 100) };
+    return { name: `${group ? `${group}, ` : ''}${kind[1]!.toLowerCase() || 'plan'}`, usedPercent: Math.round(/remaining/i.test(kind[2]!) ? 100 - Number(n[1]) : Number(n[1])), ...(Number.isNaN(at) ? {} : { resetsAt: at }) };
+  });
+}
+/** How many tokens Gemini wrote in this turn. Its programs tell it in different places: with the answer, or in their own corner of an update. */
+export function written(x: Json): number | null {
+  const out = (u: unknown): number | null => { const o = u as Record<string, unknown> | null | undefined, n = o?.outputTokens ?? o?.output_tokens; return typeof n === 'number' ? n : null; };
+  const more = Object.values((x._meta ?? {}) as Json).flatMap((v) => (v && typeof v === 'object' ? [(v as Json).turnUsage, (v as Json).token_count] : []));
+  return [x.usage, ...more].map(out).find((n) => n !== null) ?? null;
+}
 const flat = (o: ConfigOption): Opt[] => (o.options ?? []).flatMap((x) => ('options' in x ? x.options : [x]));
 function kindOf(k: string | null | undefined, hasDiff: boolean): ActionKind {
   if (hasDiff || k === 'edit' || k === 'delete' || k === 'move') return 'edit';

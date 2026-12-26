@@ -11,8 +11,9 @@ export interface ScreenOptions { team: Team; store: Store; root: string; yolo: b
 
 /** The interactive session: wires the team to the screen and to the saved chat, and runs until you quit. */
 export async function screen({ team, store, root, yolo, continueLast, login }: ScreenOptions): Promise<void> {
-  team.on('event', (e: TrioEvent) => { if (e.t === 'tick') store.changed(); else store.add(e); });
+  team.on('event', (e: TrioEvent) => store.hear(e));
   void team.refreshAuth().then(() => {
+    void team.learnModels();
     const ready = team.available();
     if (store.quiet) return; // the start screen shows who is ready
     if (ready.length < VENDORS.filter((v) => team.cfg.members[v].enabled).length) store.add({ t: 'notice', level: ready.length ? 'warn' : 'error', text: `Ready: ${ready.map((v) => NAMES[v]).join(', ') || 'nobody'}. Use /login for the others, or /status to see why.` }, false);
@@ -20,6 +21,7 @@ export async function screen({ team, store, root, yolo, continueLast, login }: S
   if (team.gate.mode === 'yolo') store.add({ t: 'notice', level: 'warn', text: 'Nothing will ask you before it happens. Use this only in a folder you can afford to lose.' }, false);
 
   // Every chat is saved, and is the team's shared memory.
+  team.onItsOwn = true;
   const last = History.list(root)[0];
   let chat = new History(root);
   store.saved = (e) => chat.add(e);
@@ -44,10 +46,11 @@ export async function screen({ team, store, root, yolo, continueLast, login }: S
       say: (text) => store.add({ t: 'msg', who: 'trio', text }, false), note: (level, text) => store.add({ t: 'notice', level, text }, false),
       chats: { list: () => History.list(root), open, find: (t) => History.find(root, t), fresh: () => { chat = new History(root); }, where: History.dir(root) },
     };
-    const ink = render(<App ctx={ctx} history={typed} />, { exitOnCtrlC: false, incrementalRendering: true });
+    const ink = render(<App ctx={ctx} history={typed} />, { exitOnCtrlC: false, incrementalRendering: true, maxFps: 60 });
     await ink.waitUntilExit();
     store.unmount();
     if ((reason as { why: string }).why === 'exit') break;
     await login((reason as { vendor?: Vendor }).vendor);
+    void team.learnModels();
   }
 }

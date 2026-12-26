@@ -14,7 +14,7 @@ test('a serious problem holds work back, even next to the word "approve" or unde
     solo: () => undefined,
     T1: (v, o) => { writeFileSync(join(o.cwd, 'src/types.js'), `// ${++built}\n`); return j({ status: 'done', summary: 'x' }); },
     'reviews T1': () => (++looks === 1 ? j({ verdict: 'approve', summary: 'nice', issues: [issue('critical', 'anyone can log in')] }) : undefined),
-  }, { 'Bring the result': 'm' });
+  }, { 'to this branch': 'p' });
   await t.team.start(() => t.team.solo('one small thing'));
   assert.equal(t.team.run.status, 'merged', t.text()); assert.equal(built, 2, 'it goes back to the author');
   assert.match(t.log.filter((x) => x.label === 'T1')[1].prompt, /anyone can log in/);
@@ -25,7 +25,7 @@ test('the joined result is reviewed by two AIs who do not manage; what they find
   const t = await make({
     'gpt:final review': (v, o) => (existsSync(join(o.cwd, 'fixed.txt')) ? undefined : j({ verdict: 'changes', summary: 'no', issues: [issue('major', 'cart never calls pay'), issue('minor', 'spelling')] })),
     'joint fix': (v, o) => { writeFileSync(join(o.cwd, 'fixed.txt'), 'x\n'); return j({ status: 'done', summary: 'joined them' }); },
-  }, { 'Bring the result': 'm' });
+  }, { 'to this branch': 'p' });
   await t.team.start(() => t.team.team('Build a shop'));
   assert.equal(t.team.run.status, 'merged', t.text());
   const looks = t.log.filter((x) => x.label === 'final review');
@@ -39,7 +39,7 @@ test('what stays open is said before you merge and in the report; a light counci
   const t = await make({
     'final review': () => j({ verdict: 'changes', summary: 'no', issues: [issue('blocker', 'money is lost')] }),
     'joint fix': (v, o) => { writeFileSync(join(o.cwd, 'try.txt'), 'x\n'); return j({ status: 'done', summary: 'tried' }); },
-  }, { 'Bring the result': 'l' }, { cfg: { council: 'light' } });
+  }, { 'to this branch': 'n' }, { cfg: { council: 'light' } });
   await t.team.start(() => t.team.team('Build a shop'));
   assert.equal(t.team.run.status, 'ready', t.text());
   assert.equal(t.log.filter((x) => x.label === 'final review').length, 2, 'one look, one more after the fix, then it stops');
@@ -52,7 +52,7 @@ test('when nobody is free for the second look, the problem stays open instead of
   const t = await make({
     'final review': () => { if (++looks > 2) throw new LimitError('no quota', Date.now() + 3600_000); return j({ verdict: 'changes', summary: 'no', issues: [issue('major', 'money is lost')] }); },
     'joint fix': (v, o) => { writeFileSync(join(o.cwd, 'try.txt'), 'x\n'); return j({ status: 'done', summary: 'tried' }); },
-  }, { 'Bring the result': 'l' });
+  }, { 'to this branch': 'n' });
   await t.team.start(() => t.team.team('Build a shop'));
   assert.equal(t.team.run.status, 'ready', t.text()); assert.equal(t.team.run.open.length, 2);
   assert.match(t.host.lastBody, /money is lost \(a fix was made, but nobody was free to check it\)/);
@@ -63,7 +63,7 @@ test('a fix to the joined work is still reviewed when trio was stopped right aft
     solo: () => undefined,
     'joint fix': (v, o) => { red = false; writeFileSync(join(o.cwd, 'fixed.txt'), 'x\n'); return j({ status: 'done', summary: 'fixed' }); },
     'final review': () => { if (!stopped) { stopped = true; t.team.stop(); } return undefined; },
-  }, { 'Bring the result': 'l' });
+  }, { 'to this branch': 'n' });
   t.team.checks = async (d) => (/main$/.test(d) && red && t.log.some((x) => x.label === 'T1') ? [{ cmd: 'npm test', ok: false, tail: 'boom' }] : []);
   await t.team.start(() => t.team.solo('one small thing')); assert.equal(t.team.run.jointFix, true, t.text()); assert.notEqual(t.team.run.status, 'ready');
   const before = t.log.filter((x) => x.label === 'final review').length;

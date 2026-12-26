@@ -12,14 +12,14 @@ const { Git } = await import('../dist/core/git.js');
 const { lock } = await import('../dist/core/lock.js');
 
 test('a run that another window works on cannot be taken over, until that window is gone', async () => {
-  const t = await make({}, { 'Bring the result': 'l' });
+  const t = await make({}, { 'to this branch': 'n' });
   await t.team.start(() => t.team.team('Build a shop')); assert.equal(t.team.run.status, 'ready', t.text());
   const dir = join(projectDir(t.repo.dir), 'runs', t.team.run.id), file = join(dir, 'open.lock');
   assert.ok(!existsSync(file), 'it is given back when the work is done');
   const other = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });
   try {
     writeFileSync(file, String(other.pid));
-    const said = [], second = new Team(structuredClone(DEFAULTS), t.repo.dir, new ScriptHost({ 'Bring the result': 'm' }), 'auto', () => Object.fromEntries(V.map((v) => [v, new FakeAgent(v, brain(), [])])));
+    const said = [], second = new Team(structuredClone(DEFAULTS), t.repo.dir, new ScriptHost({ 'to this branch': 'p' }), 'auto', () => Object.fromEntries(V.map((v) => [v, new FakeAgent(v, brain(), [])])));
     second.on('event', (e) => e.t === 'notice' && said.push(e.text)); await second.refreshAuth();
     await second.start(() => second.resume());
     assert.match(said.join('\n'), /Another trio window is working on "Shop"/); assert.equal(second.run, null); assert.ok(!existsSync(join(t.repo.dir, 'src/pay.js')));

@@ -1,8 +1,9 @@
+import { compare, whole, type Change } from '../core/change.js';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { HOME, writeJson } from '../core/config.js';
-import { killTree, onLines, run, start, which } from '../core/proc.js';
+import { killTree, onLines, run, start, TOO_LATE, which } from '../core/proc.js';
 import type { ActionKind, AuthState, ModelInfo, QuotaLine } from '../core/types.js';
 import { Agent, short, StoppedError, toError, type TurnOpts, type TurnResult } from './base.js';
 
@@ -22,7 +23,7 @@ export class ClaudeAgent extends Agent {
     // Without this, Claude reads files and runs cat or grep without asking, so a .env would never reach trio's gate.
     const settings = join(HOME, 'claude-settings.json');
     writeJson(settings, { permissions: { ask: ['Bash', 'PowerShell', 'Read', 'Grep', 'Glob', 'Edit', 'Write', 'NotebookEdit', 'WebFetch', 'WebSearch'] } });
-    return [...this.command.slice(1), '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
+    return [...this.command.slice(1), '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
       '--permission-prompt-tool', 'stdio', '--permission-mode', 'manual',
       // No settings of yours, because "always allow" rules would skip trio's gate. And none of the project's: they can hold
       // commands (hooks) and servers that start by themselves, so a downloaded project could run anything on your computer.
@@ -46,15 +47,28 @@ export class ClaudeAgent extends Agent {
       const stop = (): void => { send({ type: 'control_request', request_id: randomUUID(), request: { subtype: 'interrupt' } }); settle(() => reject(new StoppedError())); };
       o.signal?.addEventListener('abort', stop);
 
+      const edits = new Map<string, { name: string; input: Json }>();
+      // Each answer tells its own count, growing until it is complete. Helpers that Claude starts itself count too.
+      const now = new Map<string, number>(); let out = 0;
       onLines(p.stdout, (line) => {
         let m: Msg; try { m = JSON.parse(line) as Msg; } catch { return; }
         if (typeof m.session_id === 'string') session = m.session_id;
         if (m.type === 'control_request') void this.answer(m, o, send);
         else if (m.type === 'rate_limit_event') { const i = this.noteLimit(m.rate_limit_info as Json); if (i) until = i; }
-        else if (m.type === 'assistant' && !m.parent_tool_use_id) {
+        else if (m.type === 'stream_event') {
+          const e = m.event as Json, who = String(m.parent_tool_use_id ?? ''), n = (e.usage as Record<string, number> | undefined)?.output_tokens;
+          if (e.type === 'message_start') now.set(who, 0);
+          else if (e.type === 'message_delta' && typeof n === 'number') { out += Math.max(0, n - (now.get(who) ?? 0)); now.set(who, n); o.onTokens?.(out); }
+        } else if (m.type === 'assistant' && !m.parent_tool_use_id) {
           for (const b of ((m.message as Json).content ?? []) as Json[]) {
             if (b.type === 'text' && typeof b.text === 'string' && b.text.trim()) { o.onText?.(b.text); o.onMessage?.(b.text); }
-            if (b.type === 'tool_use') o.onTool?.(describe(b.name as string, b.input as Json));
+            if (b.type === 'tool_use') { const name = b.name as string, input = b.input as Json, edit = kindOf(name) === 'edit'; if (edit) edits.set(b.id as string, { name, input }); o.onTool?.(describe(name, input), edit); }
+          }
+        } else if (m.type === 'user' && !m.parent_tool_use_id) {
+          const content = (m.message as Json | undefined)?.content;
+          for (const b of (Array.isArray(content) ? content : []) as Json[]) {
+            const e = b.type === 'tool_result' ? edits.get(b.tool_use_id as string) : undefined; if (!e) continue;
+            edits.delete(b.tool_use_id as string); if (!b.is_error) o.onChange?.(changesOf(e.input, m.tool_use_result), describe(e.name, e.input));
           }
         } else if (m.type === 'result') {
           const errors = Array.isArray(m.errors) ? m.errors.join('; ') : '';
@@ -117,12 +131,12 @@ export class ClaudeAgent extends Agent {
 
   async auth(): Promise<AuthState> {
     if (!which(this.command[0]!)) return { installed: false, signedIn: false, subscription: false };
-    const v = await run(this.command[0]!, ['--version'], { cwd: tmpdir(), ms: 20_000 });
-    const r = await run(this.command[0]!, ['auth', 'status'], { cwd: tmpdir(), ms: 20_000, env: this.env });
+    const [v, r] = await Promise.all([this.version(), run(this.command[0]!, ['auth', 'status'], { cwd: tmpdir(), ms: 60_000, env: this.env })]);
+    if (r.code === TOO_LATE) return { installed: true, signedIn: false, subscription: false, version: v, noAnswer: true };
     let s: { loggedIn?: boolean; authMethod?: string; subscriptionType?: string } = {};
-    try { s = JSON.parse(r.out) as typeof s; } catch { return { installed: true, signedIn: false, subscription: false, version: v.out.trim(), problem: short(r.err || r.out) }; }
+    try { s = JSON.parse(r.out) as typeof s; } catch { return { installed: true, signedIn: false, subscription: false, version: v, problem: short(r.err || r.out) }; }
     const sub = s.loggedIn === true && /claude\.?ai|oauth/i.test(s.authMethod ?? '');
-    return { installed: true, signedIn: s.loggedIn === true, subscription: sub, version: v.out.trim().split(' ')[0] ?? '', ...(s.subscriptionType ? { plan: s.subscriptionType } : {}), ...(s.loggedIn && !sub ? { problem: `signed in with ${s.authMethod}, which bills per use` } : {}) };
+    return { installed: true, signedIn: s.loggedIn === true, subscription: sub, version: v, ...(s.subscriptionType ? { plan: s.subscriptionType } : {}), ...(s.loggedIn && !sub ? { problem: `signed in with ${s.authMethod}, which bills per use` } : {}) };
   }
   async quota(): Promise<QuotaLine[]> { return [...this.limits.values()]; }
 }
@@ -137,6 +151,13 @@ function kindOf(tool: string): ActionKind {
 function describe(name: string, i: Json): string {
   const s = i.command ?? i.file_path ?? i.notebook_path ?? i.pattern ?? i.url ?? i.query ?? i.description ?? '';
   return short(`${name} ${String(s)}`, 160);
+}
+/** What Claude's program says came out of an edit, with line numbers. An older one says less, and then the edit itself is shown. */
+function changesOf(i: Json, result: unknown): Change[] {
+  const path = String(i.file_path ?? i.notebook_path ?? ''), r = (result && typeof result === 'object' ? result : {}) as { structuredPatch?: { newStart?: number; lines?: string[] }[] };
+  if (Array.isArray(r.structuredPatch) && r.structuredPatch.length) return r.structuredPatch.map((h) => ({ path, lines: (h.lines ?? []).filter((l) => /^[-+ ]/.test(l)), ...(h.newStart ? { at: h.newStart } : {}) }));
+  if (typeof i.content === 'string') return whole(path, i.content, 'new');
+  return ((Array.isArray(i.edits) ? i.edits : [i]) as Json[]).filter((e) => typeof e.old_string === 'string').flatMap((e) => compare(path, String(e.old_string), String(e.new_string ?? ''), null));
 }
 function detail(i: Json): string {
   if (typeof i.old_string === 'string') return `${String(i.old_string).split('\n').map((l) => `- ${l}`).join('\n')}\n${String(i.new_string).split('\n').map((l) => `+ ${l}`).join('\n')}`;

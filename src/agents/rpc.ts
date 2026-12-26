@@ -7,6 +7,8 @@ interface Handlers {
   onRequest: (method: string, params: Json) => Promise<unknown>;
   onExit: (why: string) => void;
 }
+/** The program runs, but says nothing. On a busy computer that does not mean it is broken. */
+export class NoAnswer extends Error {}
 export class RpcError extends Error { constructor(message: string, public code: number, public data?: unknown) { super(message); } }
 
 /** JSON-RPC 2.0 over stdio, one message per line. Codex app-server and the Agent Client Protocol both use it. */
@@ -51,11 +53,41 @@ export class Rpc {
     if (this.dead) return Promise.reject(new Error('process is not running'));
     const id = ++this.id;
     return new Promise<T>((ok, no) => {
-      const timer = ms > 0 ? setTimeout(() => { this.pending.delete(id); no(new Error(`${method} got no answer in ${ms / 1000}s`)); }, ms) : undefined;
+      const timer = ms > 0 ? setTimeout(() => { this.pending.delete(id); no(new NoAnswer(`${method} got no answer in ${ms / 1000}s`)); }, ms) : undefined;
       this.pending.set(id, { ok: (v) => { clearTimeout(timer); ok(v as T); }, no: (e) => { clearTimeout(timer); no(e); } });
       this.send({ id, method, params });
     });
   }
   notify(method: string, params?: Json): void { this.send(params ? { method, params } : { method }); }
   close(): void { killTree(this.p); this.die('closed'); }
+}
+
+/**
+ * One running program of a vendor, started when it is first needed. A program that stays silent gets a second try with a
+ * fresh one. A failure is never kept, so the next step starts again: a computer that was busy for a minute is not a reason
+ * to go on without this AI.
+ */
+export class Connection {
+  private rpc: Rpc | null = null;
+  private ready: Promise<Rpc> | null = null;
+  constructor(private open: () => Rpc, private hello: (rpc: Rpc, ms: number) => Promise<unknown>, /** milliseconds for each try */ public patience = 60_000) {}
+
+  get(): Promise<Rpc> {
+    if (this.ready && this.rpc && !this.rpc.dead) return this.ready;
+    const ready = this.start();
+    this.ready = ready;
+    ready.catch(() => { if (this.ready === ready) this.close(); });
+    return ready;
+  }
+  private async start(): Promise<Rpc> {
+    for (let second = false; ; second = true) {
+      const rpc = this.rpc = this.open();
+      try { await this.hello(rpc, this.patience); return rpc; } catch (e) {
+        rpc.close();
+        if (!(e instanceof NoAnswer)) throw e;
+        if (second) throw new NoAnswer(`its program started, but gave no answer for ${Math.round(this.patience / 1000)} seconds, two times. Your computer may be very busy. The next step tries again`);
+      }
+    }
+  }
+  close(): void { const r = this.rpc; this.rpc = null; this.ready = null; r?.close(); }
 }

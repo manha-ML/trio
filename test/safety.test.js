@@ -1,5 +1,6 @@
 // A project you downloaded must not be able to run anything just because trio opened it.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -61,4 +62,24 @@ test("nothing in a project's own .git folder runs when trio looks around or buil
   writeFileSync(join(copy, 'b.txt'), 'b\n'); await git.commitAll(copy, 'b'); assert.match(await git.diff(copy, base), /b\.txt/); await git.stat(copy, base); await git.restore(copy); await git.removeWorktree(copy);
   assert.deepEqual(ran(), []);
   assert.ok((await git.merge(git.root, 'trio/x', 'join')).ok); assert.ok(ran().includes('post-merge'), 'the merge into your own branch is yours');
+});
+
+test('loading the screen leaves your own settings alone, so npm still installs what your project needs', () => {
+  const script = "await import(process.argv[1]); console.log(JSON.stringify([process.env.NODE_ENV ?? null, process.env.FORCE_COLOR ?? null]))", load = new URL('../dist/ui/load.js', import.meta.url).href;
+  const seen = (env) => { const e = { ...process.env, ...env }; for (const k of ['NODE_ENV', 'FORCE_COLOR']) if (!(k in env)) delete e[k]; return JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script, load], { env: e, encoding: 'utf8' })); };
+  assert.deepEqual(seen({}), [null, null]); assert.deepEqual(seen({ NODE_ENV: 'test', FORCE_COLOR: '1' }), ['test', '1']);
+});
+
+test('a program is found quickly the second time, also after it was removed or moved', () => {
+  const [a, b] = ['a', 'b'].map((x) => mkdtempSync(join(tmpdir(), `which-${x}-`))), file = WIN ? 'tool-x.cmd' : 'tool-x', old = process.env.PATH;
+  const put = (dir) => { writeFileSync(join(dir, file), WIN ? '@echo off\r\n' : '#!/bin/sh\n'); chmodSync(join(dir, file), 0o755); };
+  try {
+    process.env.PATH = [a, b].join(delimiter); put(a); put(b);
+    const at = () => which('tool-x')?.toLowerCase() ?? null, full = (dir) => join(dir, file).toLowerCase();
+    assert.equal(at(), full(a)); assert.equal(at(), full(a)); rmSync(join(a, file)); assert.equal(at(), full(b)); rmSync(join(b, file)); assert.equal(at(), null);
+    put(a); assert.equal(at(), full(a)); process.env.PATH = b; assert.equal(at(), null, 'another PATH is another answer');
+  } finally { process.env.PATH = old; }
+});
+test('GPT edits only in its work copy on Windows, where an open temp folder made every edit wait for minutes', async () => {
+  const { inCopy } = await import('../dist/agents/codex.js'); assert.deepEqual([inCopy(true).excludeTmpdirEnvVar, inCopy(true).excludeSlashTmp, inCopy(true).writableRoots], [true, true, []]); assert.deepEqual([inCopy(false).excludeTmpdirEnvVar, inCopy(false).excludeSlashTmp], [false, false]);
 });

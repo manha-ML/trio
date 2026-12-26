@@ -14,6 +14,8 @@ export interface Config {
   parallel: number;
   reviewRounds: number;
   turnMinutes: number;
+  /** Colours for a dark or a light terminal. auto asks the terminal. */
+  theme: 'auto' | 'dark' | 'light';
   /** Override if a CLI is not on PATH, e.g. { "gemini": ["C:\\tools\\agy.exe", "acp"] } */
   commands: Partial<Record<Vendor, string[]>>;
   onboarded: boolean;
@@ -33,6 +35,7 @@ export const DEFAULTS: Config = {
   parallel: 3,
   reviewRounds: 2,
   turnMinutes: 45,
+  theme: 'auto',
   commands: {},
   onboarded: false,
 };
@@ -64,7 +67,12 @@ const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.str
 export function saveConfig(c: Config): void {
   const file = join(HOME, 'config.json'), now = readJson<Partial<Config>>(file) ?? structuredClone(c);
   const changed = Object.fromEntries(Object.entries(c).filter(([k, v]) => k !== 'members' && !same(v, known[k as keyof Config])));
-  const members = { ...c.members, ...now.members, ...Object.fromEntries(Object.entries(c.members).filter(([v, m]) => !same(m, known.members[v as Vendor]))) };
+  // Each setting of an AI by itself: switching one off here must not undo the model you chose for it in another window.
+  const members = Object.fromEntries(Object.entries(c.members).map(([v, mine]) => {
+    const was = known.members[v as Vendor], disk = now.members?.[v as Vendor], out: Record<string, unknown> = { ...(disk ?? mine) };
+    for (const k of ['enabled', 'model', 'effort'] as const) if (!same(mine[k], was?.[k])) { if (mine[k] === undefined) delete out[k]; else out[k] = mine[k]; }
+    return [v, out];
+  }));
   writeJson(file, { ...now, ...changed, members });
   known = structuredClone(c);
 }
@@ -100,4 +108,11 @@ export function loadProject(root: string): ProjectConfig {
   const saved = readJson<ProjectConfig>(join(projectDir(root), 'project.json'));
   return saved ?? detectProject(root);
 }
+const allowedFile = (root: string): string => join(projectDir(root), 'allowed.json');
+/** The commands you never want to be asked about again in this project. If the file cannot be read, trio just asks. */
+export function loadAllowed(root: string): string[] {
+  try { const x = readJson<unknown>(allowedFile(root)); return Array.isArray(x) ? x.filter((k): k is string => typeof k === 'string' && /^(cmd|exact):\S/.test(k)) : []; } catch { return []; }
+}
+/** Adds or removes one, and keeps what another trio window saved in the meantime. */
+export function saveAllowed(root: string, key: string, on: boolean): void { const list = new Set(loadAllowed(root)); if (on) list.add(key); else list.delete(key); writeJson(allowedFile(root), [...list]); }
 export const saveProject = (root: string, p: ProjectConfig): void => writeJson(join(projectDir(root), 'project.json'), p);

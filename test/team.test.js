@@ -6,8 +6,9 @@ import { j } from './helpers/fake-team.js';
 import { HOME, PLAN, make } from './helpers/shop.js';
 
 test('full team run: blind ideas, no self-scoring, fair owners, different reviewer, clean merge', async () => {
-  const t = await make({}, { 'Bring the result': 'm' });
+  const t = await make({}, { 'to this branch': 'p' });
   await t.team.start(() => t.team.team('Build a shop'));
+  assert.doesNotMatch(t.text(), /missed this step/); assert.equal(Object.keys(t.team.run.signoffs).length, 3, 'every vote counts');
   assert.equal(t.team.run.status, 'merged', t.text());
   for (const f of ['types', 'cart', 'pay']) assert.ok(existsSync(join(t.repo.dir, 'src', `${f}.js`)));
   for (const c of t.log.filter((x) => x.label === 'review ideas')) assert.ok(!c.prompt.includes(`idea from ${c.vendor}`), 'an AI was shown its own idea to score');
@@ -29,7 +30,7 @@ test('bad review and failing check both go back to the author and get fixed', as
   const t = await make({
     T2: (v, o) => { builds++; writeFileSync(join(o.cwd, 'src/cart.js'), builds === 1 ? 'BROKEN\n' : `// cart ${builds}\n`); return j({ status: 'done', summary: 'cart', verified: [], left_out: [] }); },
     'reviews T2': () => (++reviews === 1 ? j({ verdict: 'changes', summary: 'no', issues: [{ severity: 'major', file: 'src/cart.js:1', text: 'wrong total' }] }) : undefined),
-  }, { 'Bring the result': 'm' }, { files: { 'package.json': JSON.stringify({ scripts: { test: 'node check.js' } }), 'check.js': "import('node:fs').then(f=>{if(f.existsSync('src/cart.js')&&f.readFileSync('src/cart.js','utf8').includes('BROKEN')){console.log('cart is broken');process.exit(1)}})" } });
+  }, { 'to this branch': 'p' }, { files: { 'package.json': JSON.stringify({ scripts: { test: 'node check.js' } }), 'check.js': "import('node:fs').then(f=>{if(f.existsSync('src/cart.js')&&f.readFileSync('src/cart.js','utf8').includes('BROKEN')){console.log('cart is broken');process.exit(1)}})" } });
   await t.team.start(() => t.team.team('Build a shop'));
   assert.equal(t.team.run.status, 'merged', t.text());
   const c = t.log.filter((x) => x.label === 'T2');
@@ -44,7 +45,7 @@ test('advisor and team can send the plan back; code refuses oversized or circula
     plan: () => { plans++; return plans === 1 ? j({ ...PLAN, tasks: [{ ...PLAN.tasks[0], size: 'L', depends_on: ['T1'] }] }) : j(PLAN); },
     advise: () => (++adv === 1 ? j({ verdict: 'revise', concerns: [{ severity: 'blocker', text: 'no refunds', fix: 'add' }], note: 'n' }) : undefined),
     'gemini:sign-off': () => (++signs === 1 ? j({ agree: false, blocking: 'loses money', bids: [] }) : undefined),
-  }, { 'Bring the result': 'l' });
+  }, { 'to this branch': 'n' });
   await t.team.start(() => t.team.team('Build a shop'));
   const p = t.log.filter((x) => x.label === 'plan');
   assert.match(p[1].prompt, /size L/); assert.match(p[2].prompt, /no refunds/); assert.match(p[3].prompt, /loses money/);
@@ -60,12 +61,12 @@ test('manager can be changed, and is replaced for now when it is out', async () 
   assert.equal(t.log[0].vendor, 'gemini'); assert.equal(t.log[0].model, 'g4'); assert.equal(t.log[0].effort, 'max');
   t.team.auth.gemini.signedIn = false;
   await t.team.start(() => t.team.message('hi'));
-  assert.equal(t.log[1].vendor, 'claude'); assert.match(t.text(), /managing for now/);
+  assert.ok(['claude', 'gpt'].includes(t.log[1].vendor), 'one of the two who are left'); assert.match(t.text(), /managing for now/);
 });
 
 test('one AI giving a broken answer gets a chance to repair it, then the rest go on without it', async () => {
   let n = 0;
-  const t = await make({ 'gpt:idea': () => { n++; return 'sorry no json'; } }, { 'Bring the result': 'd' });
+  const t = await make({ 'gpt:idea': () => { n++; return 'sorry no json'; } }, { 'to this branch': 'n' });
   await t.team.start(() => t.team.team('x'));
   assert.equal(n, 3); assert.deepEqual(Object.keys(t.team.run?.proposals ?? { claude: 1, gemini: 1 }).sort(), ['claude', 'gemini']);
   assert.match(t.text(), /GPT missed this step/);

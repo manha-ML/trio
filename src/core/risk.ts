@@ -30,17 +30,19 @@ const RISKY: [RegExp, string][] = [
   [/\b(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[^|]*\|\s*(sudo\s+)?(ba|z|da)?sh\b|\|\s*(iex|invoke-expression)\b/i, 'runs a script straight from the internet'],
   [/\b(curl|wget)\b.*(\s-X\s*(POST|PUT|PATCH|DELETE)|\s(-d|--data\S*|-F|--form\S*|-T|--upload-file|--post-\S+)\b)/i, 'sends data to the internet'],
   [/(^|[\s;&|])(ssh|scp|sftp|rsync|nc|netcat|telnet|ftp)\s/i, 'connects to another machine'],
-  [/\b(vercel|netlify|wrangler|firebase|fly|flyctl|railway|heroku|serverless|sls|pulumi|terraform|kubectl|helm|aws|gcloud|az|doctl|eas)\b(?!\S*\s+(--version|--help))/i, 'touches cloud or deployed systems'],
+  [/\b(vercel|netlify|wrangler|firebase|fly|flyctl|railway|heroku|serverless|sls|pulumi|terraform|kubectl|helm|aws|gcloud|az|doctl|eas)\b(?![./\\](?!(?:exe|cmd)\b)\w)(?!\S*\s+(--version|--help))/i, 'touches cloud or deployed systems'],
   [/\bprisma\s+(migrate\s+(deploy|reset|dev)|db\s+(push|seed|execute))|\b(supabase|drizzle-kit|knex|sequelize|typeorm|alembic|flyway)\b.*\b(push|reset|migrat\w*|upgrade|downgrade|drop)/i, 'changes a database'],
   [/\b(drop|truncate)\s+(table|database|schema)\b|\bdelete\s+from\b|\b(dropdb|createdb)\b/i, 'changes a database'],
   [/\bdocker\b.*\b(prune|push|rm|rmi)\b|\bdocker[- ]compose\b.*\bdown\b.*-v/i, 'removes or publishes containers'],
-  [/\b(mkfs|fdisk|diskutil|format)\b|\bdd\s.*\bof=|\b(shutdown|reboot|halt)\b|>\s*\/dev\/(sd|disk|nvme)/i, 'can damage the machine'],
+  [/\b(mkfs|fdisk|diskutil|format-volume)\b|\bdd\s.*\bof=|(?<![-\w.=:])(shutdown|reboot|halt)(?![-\w.=:])|>\s*\/dev\/(sd|disk|nvme)/i, 'can damage the machine'],
+  // "npm run format" and "git log --format" are not the program that empties a disk.
+  [new RegExp(`${at('format(?:\\.com)?').source}|\\bformat\\s+["']?[a-z]:`, 'i'), 'can damage the machine'],
   [/\b(crontab|launchctl|systemctl|schtasks|setx|reg\s+(add|delete)|defaults\s+write|set-executionpolicy)\b/i, 'changes system settings'],
   [/\bchmod\s+(-R\s+)?0?777\b|\bch(own|mod)\s+-R\b/i, 'changes file permissions widely'],
   [/(^|[\s"'=/\\])(\.ssh|\.aws|\.gnupg|\.kube|\.netrc|\.npmrc|id_rsa|id_ed25519|credentials\.json|auth\.json|\.credentials)\b|\.env(\.(?!example|sample|template)\w+)?(?=$|[\s"';|&)])/i, 'touches secrets'],
   [/\bsecurity\s+(find|dump|export)|\b(printenv|export\s+-p)\b|(^|[;&|]\s*)env\s*($|[|>])|\bcmdkey\b/i, 'can reveal secrets'],
   [/\bgit\s+config\s+--(global|system)\b|\b(npm|pnpm|yarn)\s+(i|install|add|remove|uninstall)\s+.*(-g\b|--global\b)/i, 'changes your machine, not only the project'],
-  [/\bbase64\b.*\|\s*(ba|z)?sh|\beval\s/i, 'hides what it runs'],
+  [/\bbase64\b.*\|\s*(ba|z)?sh|(?<![-\w])eval\s/i, 'hides what it runs'],
   // Deleting asks even for one file, because a file that was never committed cannot come back.
   [at('rm|unlink|shred|srm|del|erase|rd|rmdir|remove-item|ri|clear-content'), 'deletes files'],
   [new RegExp(`${GIT}push\\b`, 'i'), 'publishes code to a remote'],
@@ -55,6 +57,9 @@ const RISKY: [RegExp, string][] = [
   [at(`${SCRIPT}(?:migrat(?:e|ion|ions)|seed)${FILE_END}`, ''), 'changes a database'],
   [at('psql|mysql|mysqladmin|mysqldump|mariadb|mongosh?|mongorestore|mongodump|redis-cli|sqlite3?|sqlcmd|cqlsh|clickhouse-client|pg_restore|pg_dump(?:all)?', String.raw`(?=\s|$)(?!\s+(?:--version|--help|-V)\s*$)`), 'works directly on a database'],
   [/\bcurl\b.*\s(-[a-zA-Z]*(X\s*(POST|PUT|PATCH|DELETE)|[dFT]\b)|--json\b)/, 'sends data to the internet'],
+  [/\bcurl\b.*\s--request[\s=]+["']?(post|put|patch|delete)\b/i, 'sends data to the internet'],
+  [/\bcargo\s+yank\b/i, 'publishes a package'],
+  [/(?<![-\w./\\])(mv|move|move-item|mi|ren|rename|rename-item)\s[^;&|\n]*(?<![^\s"'\/\\])\.git(?![^\s"'\/\\])|>\s*["']?([^\s"'|&;]*[\/\\])?\.git[\/\\]/i, 'can destroy git work'],
   [/\b(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[^\n]*(\$\(|`|\$\{?\w|%\w+%)/i, 'can send your data to the internet'],
   [/\$\{?(env:)?\w*(TOKEN|SECRET|PASSW|API_?KEY|PRIVATE_KEY|ACCESS_KEY|CREDENTIAL)\w*|%\w*(TOKEN|SECRET|PASSW|API_?KEY|PRIVATE_KEY|ACCESS_KEY|CREDENTIAL)\w*%|\/proc\/(self|\d+)\/environ|\bjq\b.*(\$ENV\b|\benv\b)/i, 'can reveal secrets'],
   // The same dangers in PowerShell and cmd.exe words. PowerShell takes options after the name and in short forms: rm foo -r -fo.
@@ -71,7 +76,7 @@ const RISKY: [RegExp, string][] = [
 /** Windows also spells programs git.exe and npm.cmd, sometimes at the end of a quoted path. */
 const plainNames = (s: string): string => s.replace(/([\w-])\.(?:exe|cmd|bat)(?=["'\s]|$)["']?/gi, '$1');
 
-const SAFE = /^(ls|dir|pwd|cat|type|head|tail|wc|nl|sort|uniq|cut|tree|file|stat|du|df|which|where|whoami|date|echo|printf|true|test|basename|dirname|realpath|jq|grep|egrep|rg|ag|fd|find|diff|cmp|get-content|get-childitem|select-string|cd|sed\s+-n|git\s+(status|diff|log|show|rev-parse|ls-files|ls-tree|blame|describe|grep|cat-file|shortlog|merge-base|branch(\s+(-a|-v|-vv|--list|--show-current))?\s*$|remote(\s+-v)?\s*$|stash\s+list)|(node|npm|pnpm|yarn|python3?|go|cargo|rustc|git|tsc)\s+(-v|--version|version)\s*$|npm\s+(ls|view|outdated)|go\s+(list|env))(\s|$)/i;
+const SAFE = /^(ls|dir|pwd|cat|type|head|tail|wc|nl|sort|uniq|cut|tree|file|stat|du|df|which|where|whoami|date|echo|write-host|write-output|printf|true|test|basename|dirname|realpath|jq|grep|egrep|rg|ag|fd|find|diff|cmp|get-content|get-childitem|get-item|test-path|resolve-path|split-path|join-path|get-location|get-command|get-date|get-filehash|select-string|select-object|sort-object|measure-object|format-table|format-list|out-string|command\s+-v|cd|sed\s+-n|git\s+(status|diff|log|show|rev-parse|ls-files|ls-tree|blame|describe|grep|cat-file|shortlog|merge-base|for-each-ref|show-ref|rev-list|name-rev|diff-tree|check-ignore|branch(\s+(-a|-v|-vv|--list|--show-current))?\s*$|remote(\s+-v)?\s*$|stash\s+list)|(node|npm|pnpm|yarn|python3?|go|cargo|rustc|git|tsc)\s+(-v|--version|version)\s*$|npm\s+(ls|view|outdated)|go\s+(list|env))(\s|$)/i;
 
 /** Options that make a looking command write a file, change a setting or start another program. */
 const WRITES = /^sort\b.*\s["']?(-\w*o\b|-o\S|--output|\/o\b)|^date\s+["']?\d|^date\b.*\s["']?(-s\b|--set)|^find\b.*\s["']?-(fprint|fls|ok)|^git\b.*\s["']?--output(=|\s|$)|^fd\b.*\s["']?(-x\b|--exec)|^rg\b.*\s["']?--pre\b|^tree\b.*\s["']?-o\b|^go\s+env\b.*\s["']?-w\b|^sort\b.*\s["']?--compress-program|^uniq\b(\s+-\S+)*\s+[^-\s]\S*\s+[^-\s]|^git\b.*\s["']?(-O|--open-files-in-pager|--ext-diff|--textconv|--filters)|^rg\b.*\s["']?--hostname-bin|^ag\b.*\s["']?--pager|^file\b.*\s["']?(-\w*C\b|--compile)|^go\s+list\b.*\s["']?--?(toolexec|exec|modfile|overlay|mod=mod)|^yarn\b/i;
@@ -80,7 +85,7 @@ const SED_PRINT = /^sed\s+-n\s+(-[Eru]\s+)*(["']?)(\d+|\$|\/[^/]*\/)?(,\s*(\+?\d
 const looks = (part: string): boolean => SAFE.test(part) && !WRITES.test(part) && (!/^sed\b/i.test(part) || SED_PRINT.test(part));
 /** The separate commands in a line. Quotes are not understood, which can only make trio ask more. */
 export const parts = (cmd: string): string[] => cmd.split(/&&|\|\||[;|\n&]/).map((s) => s.trim()).filter(Boolean);
-const quiet = (cmd: string): string => cmd.replace(/\d?>\s*(&\d|\/dev\/null|\$null|nul\b)/gi, '');
+export const quiet = (cmd: string): string => cmd.replace(/\d?>\s*(&\d|\/dev\/null|\$null|nul\b)/gi, '');
 /** > ` $( <( and brackets can hold a second command or write a file. Fine: inside quotes, find's \( -name, *.{ts,js} and @{u}. */
 function hidesMore(cmd: string): boolean {
   if (/[`>]|\$\(|<\(/.test(quiet(cmd))) return true;
@@ -94,10 +99,91 @@ export function unwrap(command: string): string {
   return m?.[2] && m[2] !== command ? m[2].replace(/'\\''/g, "'").replace(/\\"/g, '"') : command;
 }
 
+/** These also count in a command that only looks: what it prints goes to an AI. */
+const EVEN_LOOKING = new Set(['touches secrets', 'can reveal secrets', 'hides what it runs', 'runs a script straight from the internet', 'sends data to the internet', 'can send your data to the internet']);
+/**
+ * Puts "text" in the place of quoted words that come right after "before". Only from the start of the line on, with no
+ * other quote in front, because otherwise it is not sure where a quote begins and a second command could hide in it.
+ */
+function blank(cmd: string, raw: string, before: string): string {
+  if (!/["']/.test(cmd)) return cmd;
+  // In cmd.exe single quotes do not hold a text together, and % puts in a variable.
+  const quoted = /\bcmd\b/i.test(raw) ? '"[^"$`%]*"' : `"[^"$\`]*"|'[^']*'`, re = new RegExp(`^([^"']*?${before})(?<!\\\\)(?:${quoted})`, 'i');
+  let out = cmd; for (let i = 0; i < 9; i++) { const next = out.replace(re, '$1text'); if (next === out) break; out = next; }
+  return out;
+}
+const MESSAGE = String.raw`\bgit\b[^;&|\n"']*\scommit\b[^;&|\n"']*?\s(?:-[aqvsSne]*m|--message)[\s=]?`;
+const PATTERN = String.raw`(?:^|[;&|\n])\s*(?:git\s+)?(?:[ef]?grep|rg|ag|select-string)\s(?:[^;&|\n"'>]*\s)?(?<!--[\w-]+\s)`;
+const only = (part: string): boolean => looks(part) && !hidesMore(part) && !/^find\b.*\s-(delete|exec)/i.test(part);
+/**
+ * The command without the words that cannot do anything: what "npm install" installs, and the search words and file names
+ * of a command that only looks. So "rg 'git push' docs" is not a push. What is piped into something else keeps its words,
+ * because "echo ... | sh" runs them.
+ */
+function acting(cmd: string, raw: string): string[] {
+  const bits = quiet(blank(cmd, raw, PATTERN)).split(/(&&|\|\||[;|\n&])/);
+  for (let i = bits.length - 1, idle = true; i >= 0; i -= 2) {
+    const part = bits[i]!.trim();
+    idle = part === '' ? idle : only(part) && (bits[i + 1] !== '|' || idle);
+    if (idle && part) bits[i] = ' ls ';
+    else if (!hidesMore(part) && /^(npm|pnpm|yarn|bun)(\.cmd)?\s+(i|install|add|remove|uninstall|update)\s/i.test(part)) bits[i] = bits[i]!.replace(/\s(?!-)\S+/g, (w, at2: number) => (at2 < part.split(/\s+/, 2).join(' ').length ? w : ' x'));
+  }
+  return bits;
+}
+const inText = (text: string): string[] => { const forms = [...new Set([text, plainNames(text), unwrap(text)])]; return RISKY.filter(([re]) => forms.some((f) => re.test(f))).map(([, why]) => why); };
+/** The separate commands in a line that do something, each with its own risks. */
+export const pieces = (raw: string): { part: string; risks: string[] }[] => windows(raw).flatMap((x) => split(acting(message(x), x)));
+const split = (bits: string[]): { part: string; risks: string[] }[] => bits.filter((_, i) => i % 2 === 0).map((x) => x.trim()).filter((x) => x && x !== 'ls').map((part) => ({ part, risks: inText(part) }));
+/**
+ * Commits, pushes and everything else that moves a branch or a tag. The work copies share one git store with your project, so
+ * this can reach your own branches. trio does it itself after the review; before that it takes your yes.
+ */
+const HISTORY = [
+  new RegExp(`${GIT}(?:push|send-pack|commit|commit-tree|merge(?!-(?:base|tree|file))|pull|rebase|cherry-pick|revert|am|update-ref|symbolic-ref\\s+(?:-\\S+\\s+)*\\S+\\s+\\S+|fast-import|filter-\\w+|replace|switch|checkout\\s+(?:\\S+\\s+)*(?:-[bB]|--orphan|--detach)\\b|checkout\\s+(?:-q\\s+)?(?!HEAD\\s)[\\w/@-]+\\s*$|fetch\\s+(?:\\S+\\s+)+\\+?[\\w./-]*:(?!//)[\\w./-]+|worktree\\s+(?!list\\b)\\S+|remote\\s+(?:add|set-\\S+|rm|remove|rename)|svn\\s+dcommit|p4\\s+submit)(?=\\s|$|["';&|)])`, 'i'),
+  new RegExp(`${GIT}(?:branch\\s+(?!-[ar]+(?:\\s|$))|tag\\s+)(?!-(?:v+|l|n\\d*)(?:\\s|$)|--(?:list|all|remotes|show-current|contains|no-contains|merged|no-merged|points-at|sort|format|verbose|column)\\b|[|;&>)])\\S`, 'i'),
+  at('gh|glab|hub', String.raw`\s+(?:(?:pr|mr)\s+(?:create|merge|update-branch)|repo\s+sync|sync|push|pull-request)\b`),
+];
+const forms = (part: string): string[] => [part, plainNames(part), unwrap(part), part.replace(/(["'])([\w-]*)\1|\\(?=\w)/g, '$2')];
+const moving = (raw: string): string[] => pieces(raw).map((x) => x.part).filter((part) => forms(part).some((x) => HISTORY.some((re) => re.test(x))));
+/** What only moves the branch of the folder it runs in: a commit, a new branch, bringing another branch in. Written plainly, with nothing hidden in it. */
+const HERE = /^git(?:\.exe)?\s+(?:-c\s+user\.\w+=\S+\s+)*(?:(?:commit|merge|cherry-pick|revert|am)(?=\s|$)|pull(?!\S)(?!.*:)|rebase(?:\s+--(?:continue|abort|skip)|\s+\w[\w./-]*)?\s*$|(?:checkout\s+-b|switch\s+(?:-c|--create))\s+\w)/i;
+export const movesBranches = (raw: string): boolean => moving(raw).length > 0;
+/** The parts of a command that reach further than their own folder: a push, a pull request, a tag, another branch of yours. */
+export const reaching = (raw: string): string[] => moving(raw).filter((part) => !HERE.test(part) || /[$`]/.test(part));
+/** The command without its commit message, which is only text. */
+const message = (raw: string): string => blank(unwrap(raw).trim(), raw, MESSAGE);
+/** Every risk in a command, not only the first one. Looked for in the whole line, for pipes, and in each part, for "npm run deploy; ls". */
+export function risks(raw: string): string[] {
+  const list = windows(raw);
+  return [...new Set(list.length ? list.flatMap(check) : ['is too long to check'])];
+}
+/**
+ * Checking takes much longer the longer a line is, and a huge one would freeze the screen. So a long command, such as one
+ * that writes a file, is read a few lines at a time. Nothing at all comes back when a line or the whole is too long for that.
+ */
+const LONG = 3000;
+function windows(raw: string): string[] {
+  if (raw.length <= LONG) return [raw];
+  const inner = unwrap(raw), out: string[] = [];
+  for (const text of inner === raw ? [raw] : [raw, inner]) {
+    const lines = text.split('\n'); if (lines.some((l) => l.length > LONG)) return [];
+    // The last two lines come back in the next piece, because a command can go on in the next line.
+    for (let i = 0; i < lines.length;) { let n = i, size = 0; while (n < lines.length && size + lines[n]!.length <= LONG) size += lines[n++]!.length + 1; out.push(lines.slice(i, n).join('\n')); if (n >= lines.length) break; i = Math.max(i + 1, n - 2); }
+  }
+  return out.length > 40 ? [] : out;
+}
+function check(raw: string): string[] {
+  const full = unwrap(raw).trim(), cmd = message(raw), bits = acting(cmd, raw), act = bits.join(''), around = (x: string): string => (raw.includes(full) ? raw.replace(full, () => x) : raw);
+  const all = [cmd, around(cmd), plainNames(cmd)], whole = [act, around(act), plainNames(act)];
+  const found = RISKY.filter(([re, why]) => (EVEN_LOOKING.has(why) ? all : whole).some((f) => re.test(f))).map(([, why]) => why);
+  if (cmd.split(/[\s"'`=(){}<>,;|&:@]+/).some((w) => w && secretFile(w))) found.push('touches secrets');
+  if (bits.length > 1) found.push(...split(bits).flatMap((x) => x.risks));
+  return found;
+}
 export function classify(raw: string): Risk {
-  const cmd = unwrap(raw).trim(), forms = [...new Set([cmd, raw, plainNames(cmd)])];
-  for (const [re, why] of RISKY) if (forms.some((f) => re.test(f))) return { level: 'risky', why };
-  if (cmd.split(/[\s"'`=(){}<>,;|&:@]+/).some((w) => w && secretFile(w))) return { level: 'risky', why: 'touches secrets' };
+  const why = risks(raw)[0];
+  if (why) return { level: 'risky', why };
+  const cmd = quiet(unwrap(raw).trim());
   if (hidesMore(cmd)) return { level: 'normal' };
   const all = parts(cmd);
   return all.length > 0 && all.every(looks) ? { level: 'safe' } : { level: 'normal' };

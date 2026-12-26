@@ -1,11 +1,21 @@
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { parts, unwrap } from './risk.js';
 
 const WIN = process.platform === 'win32';
 const env = (name: string): string | undefined => Object.entries(process.env).find(([k]) => k.toLowerCase() === name.toLowerCase())?.[1];
 
+/** Resolve symlinks even for files that do not exist yet (macOS /tmp is really /private/tmp). */
+function real(p: string): string {
+  if (existsSync(p)) return realpathSync.native(p);
+  const up = dirname(p);
+  return up === p ? p : join(real(up), basename(p));
+}
+export function inside(dir: string, file: string): boolean {
+  const r = relative(real(dir), real(isAbsolute(file) ? file : resolve(dir, file)));
+  return r === '' || (!r.startsWith('..') && !isAbsolute(r));
+}
 /** Ways to write "my home folder", or another folder of yours, without spelling it out. */
 const PLACES: Record<string, () => string | undefined> = {
   home: homedir, userprofile: homedir, homepath: homedir,
@@ -43,11 +53,12 @@ export function namedPaths(command: string, cwd: string): string[] {
   const out = new Set<string>();
   let base = cwd;
   for (const part of parts(unwrap(command))) {
-    const program = /^\s*(?:\w+=\S*\s+)*(?:"([^"]*)"|'([^']*)'|(\S+))/.exec(part);
-    const started = program?.[1] ?? program?.[2] ?? program?.[3] ?? '';
+    const program = /^\s*((?:\w+=(?:"[^"]*"|'[^']*'|[^\s"'])*\s+)*)(?:"([^"]*)"|'([^']*)'|(\S+))/.exec(part);
+    const started = program?.[2] ?? program?.[3] ?? program?.[4] ?? '';
     const rest = program ? part.slice(program[0].length) : part;
     // An assignment such as X=~/a is not a program, and neither is a redirect.
-    const text = /[=<>]/.test(started) ? part : rest;
+    // What is set in front of the program counts too: in DEST=~/a make install, the program is told to write there.
+    const text = /[=<>]/.test(started) ? part : `${program?.[1] ?? ''} ${rest}`;
     const found: string[] = [];
     for (const m of text.matchAll(QUOTED)) found.push(m[1] ?? m[2] ?? '');
     for (const re of [PLACE, DRIVE, SLASH, UP]) for (const m of text.matchAll(re)) found.push(m[0]);
@@ -61,3 +72,21 @@ export function namedPaths(command: string, cwd: string): string[] {
   }
   return [...out].filter((p) => !/^[\\/]dev[\\/](null|stdin|stdout|stderr|tty|fd)/.test(p));
 }
+
+/** Folders that nobody can change without administrator rights, and asking for those is a question of its own. */
+const LOCKED = (WIN ? ['ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432', 'SystemRoot'].map(env) : ['/usr/bin', '/usr/lib', '/usr/share', '/usr/include', '/usr/sbin', '/bin', '/sbin', '/lib', '/System']).filter((d): d is string => Boolean(d));
+/** "C:\Program Files\x" is also read up to its first space, so that beginning counts too. */
+export const locked = (p: string): boolean => LOCKED.some((d) => inside(d, p) || (d.includes(' ') && d.split(' ')[0] === p));
+
+const TOOL = /(?:\bexport\s+|\bset\s+"?|\$env:)?\b(JAVA_HOME|JDK_HOME|ANDROID_HOME|ANDROID_SDK_ROOT|ANDROID_NDK_HOME|ANDROID_NDK_ROOT|GRADLE_HOME|MAVEN_HOME|GOROOT|FLUTTER_ROOT|DOTNET_ROOT)\s*=\s*("[^"$`%\n]*"|'[^'\n]*'|[^\s"'$`%;&|]+)/g;
+/**
+ * The command without the parts that only say where your tools are, as in JAVA_HOME=/path/to/java or PATH=/a:$PATH. Saying
+ * it changes nothing. When the line uses the name again for something else, it stays, because then it could write there.
+ */
+export function withoutTools(command: string): string {
+  const names = [...command.matchAll(TOOL)].map((m) => m[1]!), rest = command.replace(TOOL, '').replace(/(?:\bexport\s+|\$env:)?\bPATH\s*=\s*("[^"]*"|'[^']*'|[^\s;&|]+)/gi, '');
+  return names.some((n) => rest.includes(n)) || /[$%{:]PATH\b/i.test(rest) ? command : rest;
+}
+
+/** How a file is named on screen: from the folder on, when it lies in it. Both are followed to where they really are, because a folder can have two spellings (on a Mac /var is /private/var). */
+export const shown = (dir: string, file: string): string => (inside(dir, file) ? relative(real(dir), real(isAbsolute(file) ? file : resolve(dir, file))).replace(/\\/g, '/') : file);
