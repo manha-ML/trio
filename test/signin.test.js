@@ -34,7 +34,7 @@ test('pick any account first; the menu shrinks to the ones that are left, and th
   await signIn(t.team, t.io);
   assert.deepEqual(t.opened, ['gpt', 'gemini']);
   const [a, b, c] = t.menus();
-  assert.match(a, /log in to first\?\n {2}1 {2}Claude .*recommended first.*\n {2}2 {2}GPT .*\n {2}3 {2}Gemini .*\ntrio needs at least one of these/); assert.doesNotMatch(a, /Skip/, 'the very first account is needed');
+  assert.match(a, /log in to first\?\n {2}1 {2}Claude \(Claude Pro or Max\).*\n {2}2 {2}GPT .*\n {2}3 {2}Gemini .*\ntrio needs at least one of these/); assert.doesNotMatch(t.text(), /recommended|manages/i, 'you choose, trio pushes nobody'); assert.doesNotMatch(a, /Skip/, 'the very first account is needed');
   assert.match(b, /log in to next\?\n {2}1 {2}Claude .*\n {2}2 {2}Gemini .*\n {2}3 {2}Skip, log in later/);
   assert.match(c, /1 {2}Claude .*\n {2}2 {2}Skip, log in later/);
   assert.match(t.text(), /type \/login in trio/);

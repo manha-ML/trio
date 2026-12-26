@@ -4,35 +4,30 @@ Claude, GPT and Gemini as one coding team in one terminal, on your own subscript
 
 ## Install
 
-The steps are the same on Windows and macOS.
+The steps are the same on Windows, macOS and Linux.
 
 1. Install [Node.js](https://nodejs.org) 22 or newer and [git](https://git-scm.com/downloads). Then open a new terminal.
-2. On this repo's page, press the **Code** button and copy the HTTPS address.
-3. Run these one by one, with that address in the first line:
+2. Install trio and log in:
 
 ```
-git clone <address> trio
-cd trio
-npm ci
-npm run build
-npm link
+npm install -g trio-cli
 trio login
 ```
 
-4. Open any project folder and start trio:
+3. Open any project folder and start trio:
 
 ```
 cd path/to/your-project
 trio
 ```
 
-trio works in any git repo. Keep the `trio` folder you cloned, because the `trio` command runs from it. To update, run `git pull`, `npm ci` and `npm run build` there.
+trio works in any git repo. To update, run `npm install -g trio-cli@latest`. To remove it, run `npm uninstall -g trio-cli`.
 
 `trio login` asks which account to log in to first:
 
 ```
 Which account do you want to log in to first?
-  1  Claude (Claude Pro or Max)  (recommended first: it manages the team)
+  1  Claude (Claude Pro or Max)
   2  GPT (ChatGPT Plus or Pro)
   3  Gemini (Google AI Pro or Ultra)
 trio needs at least one of these to work. You can add the others later.
@@ -188,7 +183,7 @@ A run uses about 11 turns for planning, 2 or more per task, and 2 for the final 
 - You do not use one of the three: `/use gemini off`. trio works with the others.
 - Just installed and not found: close the terminal and open a new one.
 - PowerShell says running scripts is disabled: use Command Prompt, or type `npm.cmd` and `trio.cmd` instead of `npm` and `trio`.
-- `npm link` says `EACCES` on macOS: do not use `sudo`. Install Node.js with Homebrew or nvm, then run `npm link` again.
+- `npm install -g` says `EACCES` on macOS or Linux: do not use `sudo`. Install Node.js with Homebrew or nvm, then run it again.
 - The browser does not open for sign-in: the address is printed in the terminal, open it yourself.
 - Stopped, crashed or out of quota: `/resume`. Finished tasks are kept.
 - Wrong test commands: `/checks npm run lint; npm test`.
@@ -198,6 +193,8 @@ A run uses about 11 turns for planning, 2 or more per task, and 2 for the final 
 ## Develop
 
 ```
+git clone https://github.com/manha-ML/trio-cli.git
+cd trio-cli
 npm ci
 npm test
 npm link        makes the `trio` command use this folder

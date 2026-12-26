@@ -45,7 +45,7 @@ async function menu(team: Team, io: SignInIo): Promise<void> {
   let word = done.length ? 'next' : 'first';
   for (let list = left(); list.length; list = left()) {
     const needed = must(), skip = needed ? 0 : list.length + 1, last = skip || list.length;
-    io.say(`\nWhich account do you want to log in to ${word}?\n${list.map((v, i) => `  ${paint('textLink', String(i + 1), true)}  ${name(v)} (${LOGIN[v].plan})${!team.cfg.members[v].enabled ? ', switched off' : team.auth[v]?.installed ? '' : ', not installed yet'}${list.length > 1 && v === team.cfg.manager.vendor ? '  (recommended first: it manages the team)' : ''}`).join('\n')}\n${skip ? `  ${paint('textLink', String(skip), true)}  Skip, log in later` : 'trio needs at least one of these to work. You can add the others later.'}`);
+    io.say(`\nWhich account do you want to log in to ${word}?\n${list.map((v, i) => `  ${paint('textLink', String(i + 1), true)}  ${name(v)} (${LOGIN[v].plan})${!team.cfg.members[v].enabled ? ', switched off' : team.auth[v]?.installed ? '' : ', not installed yet'}`).join('\n')}\n${skip ? `  ${paint('textLink', String(skip), true)}  Skip, log in later` : 'trio needs at least one of these to work. You can add the others later.'}`);
     const x = await io.ask(`Type a number, 1 to ${last}: `);
     if (x === null && needed) { io.say('\nNo account yet. Start trio again when you want to log in.'); return; }
     if (x === null || x === String(skip)) { io.say('\nYou can log in later: type /login in trio.'); return; }

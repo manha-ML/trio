@@ -16,6 +16,7 @@ jobs:
       - run: npm ci
       - run: npm i -g @anthropic-ai/claude-code @openai/codex @google/gemini-cli
       - run: npm test
-      # The same last step as in the README: is the command there, and does it start?
-      - run: npm link
+      # The same as in the README: install the package as npm would, and start it.
+      - run: npm install -g "./$(npm pack --silent | tail -1)"
+        shell: bash
       - run: trio --version

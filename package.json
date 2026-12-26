@@ -1,8 +1,27 @@
 {
   "name": "trio-cli",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Claude, GPT and Gemini working as one coding team in one terminal, on your own subscriptions.",
   "license": "MIT",
+  "author": "trio contributors",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/manha-ML/trio-cli.git"
+  },
+  "homepage": "https://github.com/manha-ML/trio-cli#readme",
+  "bugs": {
+    "url": "https://github.com/manha-ML/trio-cli/issues"
+  },
+  "keywords": [
+    "claude",
+    "codex",
+    "gemini",
+    "ai",
+    "coding",
+    "agents",
+    "cli",
+    "terminal"
+  ],
   "type": "module",
   "bin": {
     "trio": "dist/cli.js"
@@ -17,9 +36,9 @@
   "engines": {
     "node": ">=22"
   },
-  "private": true,
   "scripts": {
     "build": "node scripts/clean.js && tsc -p tsconfig.json",
+    "prepack": "npm run build",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "npm run build && node --test \"test/*.test.js\"",
     "start": "node dist/cli.js"
