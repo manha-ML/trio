@@ -14,6 +14,7 @@ export async function screen({ team, store, root, yolo, continueLast, login }: S
   team.on('event', (e: TrioEvent) => { if (e.t === 'tick') store.changed(); else store.add(e); });
   void team.refreshAuth().then(() => {
     const ready = team.available();
+    if (store.quiet) return; // the start screen shows who is ready
     if (ready.length < VENDORS.filter((v) => team.cfg.members[v].enabled).length) store.add({ t: 'notice', level: ready.length ? 'warn' : 'error', text: `Ready: ${ready.map((v) => NAMES[v]).join(', ') || 'nobody'}. Use /login for the others, or /status to see why.` }, false);
   });
   if (team.gate.mode === 'yolo') store.add({ t: 'notice', level: 'warn', text: 'Nothing will ask you before it happens. Use this only in a folder you can afford to lose.' }, false);
@@ -39,7 +40,7 @@ export async function screen({ team, store, root, yolo, continueLast, login }: S
   for (;;) {
     let reason: Parameters<Ctx['leave']>[0] = { why: 'exit' };
     const ctx: Ctx = {
-      team, store, yolo, leave: (r) => { reason = r; ink.unmount(); }, clear: () => { process.stdout.write('\x1b[2J\x1b[3J\x1b[H'); },
+      team, store, yolo, leave: (r) => { reason = r; ink.unmount(); }, clear: () => { process.stdout.write('\x1b[2J\x1b[3J\x1b[H'); store.restart(); },
       say: (text) => store.add({ t: 'msg', who: 'trio', text }, false), note: (level, text) => store.add({ t: 'notice', level, text }, false),
       chats: { list: () => History.list(root), open, find: (t) => History.find(root, t), fresh: () => { chat = new History(root); }, where: History.dir(root) },
     };

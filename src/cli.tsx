@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import './ui/nocolor.js';
 import { realpathSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';

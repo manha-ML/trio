@@ -13,12 +13,18 @@ export type Prompt =
 export class Store extends EventEmitter implements Host {
   items: Item[] = [{ id: 0, t: 'welcome' }];
   prompts: Prompt[] = [];
+  /** The step the team is in. */
+  phase = '';
+  /** Nobody has said anything yet, so there is room for the start screen. */
+  quiet = true;
   private n = 0;
   /** Called for everything that belongs in the saved chat. */
   saved: ((e: TrioEvent) => void) | null = null;
   private timer: NodeJS.Timeout | null = null;
 
   add(e: TrioEvent | { t: 'raw'; text: string }, save = true): void {
+    if (e.t === 'phase') this.phase = e.title;
+    if (e.t === 'msg' || e.t === 'phase') this.quiet = false;
     if (e.t !== 'tick') { this.items = [...this.items, { ...e, id: ++this.n }]; if (save && e.t !== 'raw') this.saved?.(e); }
     this.changed();
   }
@@ -39,5 +45,7 @@ export class Store extends EventEmitter implements Host {
     return new Promise((ok, no) => { const p: Prompt = { kind: 'text', q, done: (s) => { this.close(p); ok(s); }, fail: (e) => { this.close(p); no(e); } }; this.push(p); });
   }
   cancelAll(): void { for (const p of [...this.prompts]) { if (p.kind === 'approve') p.done({ allow: false, message: 'Stopped by the user.' }); else p.fail(new StoppedError()); } }
+  /** A new chat starts with an empty screen. */
+  restart(): void { this.quiet = true; this.phase = ''; this.changed(); }
   unmount(): void { this.items = []; }
 }

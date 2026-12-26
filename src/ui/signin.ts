@@ -2,6 +2,7 @@ import { LOGIN } from '../agents/login.js';
 import { saveConfig } from '../core/config.js';
 import { NAMES, VENDORS, type Vendor } from '../core/types.js';
 import type { Team } from '../engine/team.js';
+import { ACCENT, COLOR, paint } from './theme.js';
 
 /** What signing in needs from the terminal, so a test can stand in for it. */
 export interface SignInIo {
@@ -12,8 +13,9 @@ export interface SignInIo {
   login: (v: Vendor, cmd: string) => Promise<unknown>;
 }
 
+const name = (v: Vendor): string => paint(COLOR[v], NAMES[v]);
 const ready = (team: Team, v: Vendor): boolean => Boolean(team.auth[v]?.signedIn && team.auth[v]?.subscription);
-const readyText = (team: Team, v: Vendor): string => { const plan = team.auth[v]?.plan; return `${NAMES[v]} is ready${plan ? `, ${plan} plan` : ''}.`; };
+const readyText = (team: Team, v: Vendor): string => { const plan = team.auth[v]?.plan; return `${name(v)} is ready${plan ? `, ${plan} plan` : ''}.`; };
 const no = (x: string | null): boolean => x === null || x === 'n' || x === 'no';
 
 /**
@@ -38,7 +40,7 @@ async function menu(team: Team, io: SignInIo): Promise<void> {
   let word = done.length ? 'next' : 'first';
   for (let list = left(); list.length; list = left()) {
     const skip = list.length + 1;
-    io.say(`\nWhich account do you want to log in to ${word}?\n${list.map((v, i) => `  ${i + 1}  ${NAMES[v]} (${LOGIN[v].plan})${team.auth[v]?.installed ? '' : ', not installed yet'}`).join('\n')}\n  ${skip}  Skip, log in later`);
+    io.say(`\nWhich account do you want to log in to ${word}?\n${list.map((v, i) => `  ${paint(ACCENT, String(i + 1))}  ${name(v)} (${LOGIN[v].plan})${team.auth[v]?.installed ? '' : ', not installed yet'}`).join('\n')}\n  ${paint(ACCENT, String(skip))}  Skip, log in later`);
     const x = await io.ask(`Type a number, 1 to ${skip}: `);
     if (x === null || x === String(skip)) { io.say('\nYou can log in later: type /login in trio.'); return; }
     const v = /^\d+$/.test(x) ? list[Number(x) - 1] : undefined;
@@ -63,7 +65,7 @@ async function one(team: Team, io: SignInIo, v: Vendor): Promise<void> {
   } else if (ready(team, v) && no(await io.ask(`${NAMES[v]} is already signed in. Sign in again? [Y/n] `))) return;
   const before = team.auth[v]?.problem;
   if (before) io.say(before);
-  io.say(`\nOpening your browser to sign in to ${NAMES[v]}. If it does not open, use the address shown below.`);
+  io.say(`\nOpening your browser to sign in to ${name(v)}. If it does not open, use the address shown below.`);
   team.resetAgent(v);
   await io.login(v, (team.cfg.commands[v] ?? [{ claude: 'claude', gpt: 'codex', gemini: 'agy' }[v]])[0]!);
   await team.refreshAuth(v);

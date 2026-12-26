@@ -77,7 +77,9 @@ Type what you want. The manager answers, gives it to one AI, or calls the whole 
 | `/version` | versions of trio and the three AI programs (also `trio version`) |
 | `/help` | everything else |
 
-Shift+Tab switches the mode. Esc twice stops everyone. Anything you type while the team works is passed on to them.
+Type `/` for the command menu, `@` to pick one AI, and `?` for all keys. Shift+Tab switches the mode. Esc twice stops everyone. Anything you type while the team works is passed on to them.
+
+Each AI has its own colour. While the team works you see the step it is in, how many tasks are done, and what everyone is doing right now. Set `NO_COLOR=1` to switch all colours off.
 
 ## Saved chats
 
@@ -108,7 +110,7 @@ Risky means deleting, pushing, publishing, deploying, changing GitHub or a datab
 What trio does for you:
 
 - Every AI has to ask trio, and trio uses the same rules for all three.
-- trio itself starts nothing that a downloaded project brings along: no program that lies in the project folder, and no git hooks when it looks around or builds. Claude is started without the project's own settings, hooks and servers. Codex ignored them in our tests.
+- trio itself starts no program that lies in a downloaded project, and no git hooks when it looks around or builds. The one exception are git filters (Git LFS, git-crypt), see the zip file note below. Claude is started without the project's own settings, hooks and servers. Codex ignored them in our tests.
 - Keys and passwords are removed before anything is saved, and from a task before it goes to the team.
 - New key files, such as `.env.staging` or `server.pem`, are left out of commits, and you are told.
 
