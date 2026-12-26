@@ -1,0 +1,21 @@
+node_modules/
+dist/
+*.tgz
+*.log
+
+# Never commit logins or keys. trio itself needs none: each AI keeps its own sign-in in its own program.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+auth.json
+.credentials.json
+credentials.json
+.trio/
+.claude/settings.local.json
+.codex/
+.gemini/
+
+.DS_Store
+Thumbs.db

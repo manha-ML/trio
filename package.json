@@ -1,0 +1,39 @@
+{
+  "name": "trio-cli",
+  "version": "0.1.0",
+  "description": "Claude, GPT and Gemini working as one coding team in one terminal, on your own subscriptions.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "trio": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "src",
+    "docs",
+    "README.md",
+    "tsconfig.json"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "private": true,
+  "scripts": {
+    "build": "node scripts/clean.js && tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && node --test \"test/*.test.js\"",
+    "start": "node dist/cli.js"
+  },
+  "dependencies": {
+    "cross-spawn": "^8.0.0",
+    "ink": "^8.0.0",
+    "react": "^19.3.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/cross-spawn": "^6.0.6",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "typescript": "^7.1.2"
+  }
+}

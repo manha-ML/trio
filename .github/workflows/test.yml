@@ -1,0 +1,15 @@
+# Proves trio on macOS and Windows as well as Linux, with the vendors' real programs and stand-in model servers.
+name: test
+on: [push, workflow_dispatch]
+jobs:
+  test:
+    strategy: { fail-fast: false, matrix: { os: [macos-latest, windows-latest, ubuntu-latest] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm i -g @anthropic-ai/claude-code @openai/codex @google/gemini-cli
+      - run: npm test

@@ -1,0 +1,123 @@
+#!/usr/bin/env node
+import { realpathSync } from 'node:fs';
+import { createInterface } from 'node:readline/promises';
+import { parseArgs } from 'node:util';
+import { install, login } from './agents/login.js';
+import { loadConfig } from './core/config.js';
+import { Git } from './core/git.js';
+import { History, describe, transcript, when } from './core/history.js';
+import { killAll } from './core/proc.js';
+import { MODES, MODE_HELP, NAMES, VENDORS, type Host, type Mode, type TrioEvent, type Vendor } from './core/types.js';
+import { Team } from './engine/team.js';
+import { screen } from './ui/screen.js';
+import { signIn } from './ui/signin.js';
+import { Store } from './ui/store.js';
+
+const HELP = `trio: Claude, GPT and Gemini as one coding team, on your own subscriptions
+
+  trio                      open in this folder
+  trio login [ai]           pick an account to log in to, or name one (claude, gpt, gemini)
+  trio -c                   open and continue the last chat
+  trio history [n | words]  list saved chats, print one, or search them
+  trio status               show what is installed and signed in
+  trio run "task"           whole team without the screen, prints as it goes
+      --solo                one builder and one reviewer instead of the whole team
+      --yes                 approve the plan and the project checks
+      --merge               merge into your branch at the end
+  Options: --mode ${MODES.filter((m) => m !== 'yolo').join('|')}   --yolo (nothing asks; only for throwaway folders)
+`;
+
+/** null when the input has ended, so a question can never be asked forever. */
+async function ask(q: string): Promise<string | null> {
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  rl.once('SIGINT', () => { killAll(); process.exit(130); });
+  const ended = new Promise<null>((ok) => rl.once('close', () => ok(null)));
+  try { return (await Promise.race([rl.question(q).catch(() => null), ended]))?.trim().toLowerCase() ?? null; }
+  finally {
+    rl.close(); process.stdin.pause();
+    // The keyboard is only released a moment later. Without this wait the main screen gets no keys,
+    // and a vendor's sign-in would have to share them with us.
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
+const wizard = (team: Team, only?: Vendor): Promise<void> => signIn(team, { ask, say: (t) => console.log(t), install, login }, only);
+
+/** No screen: for scripts, and for a quick check that everything works. */
+class PlainHost implements Host {
+  constructor(private yes: boolean, private merge: boolean) {}
+  async approve(): Promise<{ allow: boolean; message: string }> { return { allow: false, message: 'Nobody is here to approve this. Find another way, or leave it out and say so.' }; }
+  async choose(q: string, c: { key: string; label: string }[], body?: string): Promise<string> {
+    if (body) console.log(body);
+    if (q.startsWith('Bring the result')) return this.merge ? 'm' : 'l';
+    if (q.includes('still not accepted')) return 's';
+    if (q.includes('not committed')) { console.log('Starting without your uncommitted changes.'); return 'g'; }
+    if (this.yes) return c[0]!.key;
+    throw new Error(`Needs your answer: ${q}\nAdd --yes to accept, or open trio.`);
+  }
+  async text(q: string): Promise<string> { throw new Error(`Needs your answer: ${q}\nOpen trio and use /resume.`); }
+}
+function plain(e: TrioEvent): void {
+  if (e.t === 'phase') console.log(`\n== ${e.title}${e.detail ? ` (${e.detail})` : ''}`);
+  else if (e.t === 'msg') console.log(`\n[${e.who === 'trio' ? 'trio' : NAMES[e.who as Vendor]}${e.role ? ` ${e.role}` : ''}]\n${e.text}`);
+  else if (e.t === 'notice') console.log(`${{ info: '-', ok: 'OK', warn: '!', error: 'ERROR' }[e.level]} ${e.text}`);
+}
+
+async function main(): Promise<number> {
+  const { values: o, positionals: pos } = parseArgs({ allowPositionals: true, options: { mode: { type: 'string' }, yolo: { type: 'boolean' }, yes: { type: 'boolean' }, merge: { type: 'boolean' }, solo: { type: 'boolean' }, continue: { type: 'boolean', short: 'c' }, help: { type: 'boolean', short: 'h' }, version: { type: 'boolean', short: 'v' } } });
+  if (o.help) { console.log(HELP); return 0; }
+  if (o.version) { console.log('trio 0.1.0'); return 0; }
+  const cfg = loadConfig();
+  if (o.mode && !(MODES as readonly string[]).includes(o.mode)) { console.error(`Modes: ${MODES.map((m) => `${m} (${MODE_HELP[m]})`).join(', ')}`); return 2; }
+  if (o.mode === 'yolo' && !o.yolo) { console.error('Use --yolo for that.'); return 2; }
+  const mode = (o.yolo ? 'yolo' : o.mode ?? cfg.mode) as Mode;
+  const root = (await Git.find(process.cwd()))?.root ?? realpathSync(process.cwd());
+  const [cmd, ...rest] = pos;
+
+  if (cmd === 'history') {
+    const list = History.list(root), arg = rest.join(' ').trim();
+    if (!list.length) { console.log('No saved chats for this project yet.'); return 0; }
+    if (/^\d+$/.test(arg)) {
+      const c = list[Number(arg) - 1];
+      if (!c) { console.error(`There are ${list.length} saved chats. Choose 1 to ${list.length}.`); return 2; }
+      console.log(transcript(History.read(root, c.id).entries)); return 0;
+    }
+    if (arg) { const hits = History.find(root, arg, 40); console.log(hits.length ? hits.map((h) => `${h.n} · ${when(h.chat.lastAt)} · ${h.who}: …${h.snippet}…`).join('\n') : `Nothing mentions "${arg}".`); return 0; }
+    list.forEach((c, i) => console.log(describe(c, i + 1)));
+    console.log(`\nSaved in ${History.dir(root)}`);
+    return 0;
+  }
+
+  if (cmd === 'run') {
+    const goal = rest.join(' ').trim();
+    if (!goal) { console.error('Write the task: trio run "add a login page"'); return 2; }
+    const team = new Team(cfg, root, new PlainHost(Boolean(o.yes || o.yolo), Boolean(o.merge)), mode);
+    let bad = false;
+    const saved = new History(root);
+    saved.add({ t: 'msg', who: 'you', text: `${o.solo ? '/solo' : '/team'} ${goal}` });
+    team.on('event', (e: TrioEvent) => { if (e.t === 'notice' && e.level === 'error') bad = true; saved.add(e); plain(e); });
+    process.on('SIGINT', () => team.stop());
+    await team.refreshAuth();
+    await team.start(() => (o.solo ? team.solo(goal) : team.team(goal)));
+    team.dispose();
+    return bad ? 1 : 0;
+  }
+
+  const store = new Store();
+  const team = new Team(cfg, root, store, mode);
+  if (cmd === 'login') { const v = VENDORS.find((x) => x === rest[0]); if (rest[0] && !v) { console.error('Choose claude, gpt or gemini.'); return 2; } await wizard(team, v); team.dispose(); return 0; }
+  if (cmd === 'status') {
+    await team.refreshAuth();
+    for (const v of VENDORS) { const a = team.auth[v]; console.log(`${NAMES[v].padEnd(8)}${!cfg.members[v].enabled ? 'off' : !a?.installed ? 'not installed' : !a.signedIn ? 'signed out' : a.subscription ? `ready${a.plan ? ` (${a.plan})` : ''}` : a.problem ?? 'not on a subscription'}${a?.version ? `  ${a.version}` : ''}`); }
+    team.dispose(); return 0;
+  }
+  if (cmd) { console.error(`There is no command "${cmd}".\n\n${HELP}`); return 2; }
+  if (!process.stdin.isTTY || !process.stdout.isTTY) { console.error('trio needs a real terminal. Use: trio run "task"'); return 2; }
+
+  if (!cfg.onboarded) { console.log('\nWelcome to trio. First, log in to your own Claude, GPT and Gemini accounts.\ntrio never sees your passwords; each login happens on the official page in your browser.'); await wizard(team); }
+  await screen({ team, store, root, yolo: Boolean(o.yolo), continueLast: Boolean(o.continue), login: (v) => wizard(team, v) });
+  store.cancelAll(); team.dispose();
+  return 0;
+}
+
+main().then((c) => { killAll(); process.exit(c); }, (e: Error) => { console.error(`trio stopped: ${e.message}`); killAll(); process.exit(1); });

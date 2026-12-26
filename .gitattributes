@@ -1,0 +1,2 @@
+# Same bytes on every system. Git for Windows would otherwise check files out with CRLF line endings.
+* text=auto eol=lf
