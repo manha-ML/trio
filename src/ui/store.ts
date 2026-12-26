@@ -5,7 +5,7 @@ import type { ActionRequest, Choice, Host, TrioEvent } from '../core/types.js';
 export type Item = { id: number } & (Exclude<TrioEvent, { t: 'tick' }> | { t: 'raw'; text: string } | { t: 'welcome' });
 type Approval = { allow: boolean; remember?: boolean; message?: string };
 export type Prompt =
-  | { kind: 'approve'; req: ActionRequest; risky?: string; canRemember: boolean; done: (a: Approval) => void }
+  | { kind: 'approve'; req: ActionRequest; risky?: string; canRemember: boolean; always?: string; done: (a: Approval) => void }
   | { kind: 'choose'; q: string; choices: Choice[]; body?: string; done: (k: string) => void; fail: (e: Error) => void }
   | { kind: 'text'; q: string; done: (s: string) => void; fail: (e: Error) => void };
 
@@ -29,7 +29,7 @@ export class Store extends EventEmitter implements Host {
   private push(p: Prompt): void { this.prompts = [...this.prompts, p]; this.changed(); }
   private close(p: Prompt): void { this.prompts = this.prompts.filter((x) => x !== p); this.changed(); }
 
-  approve(req: ActionRequest, o: { risky?: string; canRemember: boolean }): Promise<Approval> {
+  approve(req: ActionRequest, o: { risky?: string; canRemember: boolean; always?: string }): Promise<Approval> {
     return new Promise((ok) => { const p: Prompt = { kind: 'approve', req, ...o, done: (a) => { this.close(p); this.add({ t: 'notice', level: a.allow ? 'ok' : 'warn', text: `${a.allow ? (a.remember ? 'Always allowed' : 'Allowed') : 'Not allowed'}: ${req.title}` }); ok(a); } }; this.push(p); });
   }
   choose(q: string, choices: Choice[], body?: string): Promise<string> {

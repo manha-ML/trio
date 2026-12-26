@@ -28,6 +28,8 @@ export interface ActionRequest {
   title: string;
   command?: string;
   paths?: string[];
+  /** A search through every file here that git does not ignore. */
+  sweep?: boolean;
   detail?: string;
 }
 export interface Verdict { allow: boolean; message?: string }
@@ -46,7 +48,7 @@ export type TrioEvent =
 export interface Choice { key: string; label: string }
 /** Everything the engine needs from whoever is sitting in front of it: the terminal UI, or a headless run. */
 export interface Host {
-  approve(req: ActionRequest, opts: { risky?: string; canRemember: boolean }): Promise<{ allow: boolean; remember?: boolean; message?: string }>;
+  approve(req: ActionRequest, opts: { risky?: string; canRemember: boolean; /** what "always" would cover, in words */ always?: string }): Promise<{ allow: boolean; remember?: boolean; message?: string }>;
   choose(question: string, choices: Choice[], body?: string): Promise<string>;
   text(question: string): Promise<string>;
 }

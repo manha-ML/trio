@@ -28,9 +28,21 @@ Prompts travel through stdin, never as arguments. Windows `.cmd` launchers break
 
 Every vendor is set to ask about everything. `core/gate.ts` answers, with one policy. Otherwise "auto" would mean three different things.
 
-Look-only steps are locked twice: the vendor is started without writing tools (Claude), in a read-only sandbox (GPT) or in plan mode (Gemini), and the gate refuses as well. Planning also happens in a throwaway copy, and a reviewer's stray changes are undone.
+Look-only steps: the vendor is started without writing tools (Claude), in a read-only sandbox (GPT) or in plan mode (Gemini), and the gate refuses as well. On Windows, a command the gate allows runs outside Codex's sandbox, so there the gate is the only lock. That is why `risk.ts` calls a command "only looking" only when none of its options can write or start something. Planning also happens in a throwaway copy, and a reviewer's stray changes are undone.
+
+`core/reach.ts` finds the paths a command names (`~`, `$HOME`, full paths, `..`), so a command cannot reach outside the project where a vendor's own read tool would have to ask. `secretFile` in `core/risk.ts` is the one list of secret files, for tools, commands and commits.
+
+"Always" is remembered per command. Every part of a line has to be covered or only look, and inline code such as `node -e` can never be covered.
 
 The risk rules in `core/risk.ts` are a seat belt, not a sandbox. A determined script can hide what it does. Approved check commands run code the AIs wrote.
+
+### The project is not trusted
+
+A downloaded project can carry settings that run commands. So Claude is started with no settings from the project (`--setting-sources=`) and with a settings file of trio's own that makes it ask about everything, also about reading. The project's `CLAUDE.md` is therefore not loaded by Claude itself: every prompt names the rule files instead, for all three AIs.
+
+Windows looks for programs in the current folder first. `core/proc.ts` starts every program by its full path, ignores relative entries in PATH, and passes that rule on to `.cmd` launchers.
+
+git starts programs named in `.git/config` and `.git/hooks`. `core/git.ts` switches hooks, the file monitor and outside diff programs off for trio's own calls. They stay on for the merge into your branch and for `/undo`. Filters (Git LFS, git-crypt) also stay on: without them trio would commit wrong or unencrypted files.
 
 ## 4. Fairness is built in, not requested
 
@@ -41,6 +53,8 @@ The risk rules in `core/risk.ts` are a seat belt, not a sandbox. A determined sc
 | The manager favouring itself | the manager may not assign tasks; a formula does |
 | Grading your own work | the reviewer is always another AI, and is not told who wrote it |
 | Bragging | bids count for 50%, real results 35%, fair load 15% |
+| A reviewer waving something through | serious findings hold work back whatever the verdict says, and an unknown severity counts as serious |
+| Parts that only work alone | two AIs other than the manager review the joined result |
 | Claiming it works | trio runs the checks itself and shows the reviewer the result |
 | Reputation instead of evidence | everyone starts equal; scores come only from finished tasks |
 
@@ -62,7 +76,7 @@ Commits on trio's own branches skip your hooks. The final merge into your branch
 
 ## 7. Plain files, no database and no vector database
 
-State is JSON and an append-only log under `~/.trio`. A run is saved after every step, so `/resume` works after a crash.
+State is JSON and an append-only log under `~/.trio`. A run is saved after every step, so `/resume` works after a crash. `core/lock.ts` gives a run to one trio window at a time.
 
 A vector index was rejected. The three programs already search the code live, and an index would be out of date after the first edit. A native database would add an install problem on Windows for data that fits in one file. Revisit if runs need searching across many projects.
 
@@ -77,7 +91,7 @@ Saved history is passed to an AI as information, marked as not being instruction
 ## 9. No secrets in the repo, on disk or between AIs
 
 - trio needs no key. Each AI's login stays inside that vendor's own program and folder.
-- Key-shaped text is blanked before a chat is written, so a pasted key is neither stored nor passed to another AI.
+- Key-shaped text is blanked in `core/redact.ts` before a chat, a run, a plan or the log is written, and in a task before it goes to the team.
 - All trio data is outside the project, so `git add -A` in a project can never pick it up.
 - `.gitignore` covers env files, key files and vendor login files. `test/repo.test.js` fails if key-shaped text appears in this repo.
 
@@ -91,5 +105,6 @@ The blanking is pattern-based. It catches the common key formats, not every poss
 
 - The Gemini adapter is only partly proven with the real `agy`. Sign-in, starting a session and the model, thinking level and mode lists work with `agy` 1.6.4 on Windows. Real work, permission questions and the plan mode lock were tested only with Google's older Gemini CLI, which speaks the same protocol.
 - The tests pass on Windows, macOS and Linux with stand-in model servers. A full team run on three real accounts has not been done yet.
-- Your own allow rules in Codex (`~/.codex/rules`) and Antigravity (`permissions.allow`) still apply, so those actions never reach the gate. Claude's personal rules are ignored.
+- Your own allow rules in Codex (`~/.codex/rules`) and Antigravity (`permissions.allow`) still apply, so those actions never reach the gate. Claude's personal and project rules are ignored.
+- Google says Antigravity loads a project's own hooks only after you trusted that folder in Antigravity. None ran when trio opened a session in an untrusted folder, but a real Gemini turn was not tested. Whether Gemini asks before it reads a file inside the project is not proven either.
 - Switching mode while GPT is in the middle of a yolo turn takes effect on its next turn.

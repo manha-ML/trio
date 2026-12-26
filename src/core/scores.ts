@@ -18,6 +18,7 @@ export class Scores {
     return (own.firstPass + 3 * overall) / (own.tasks + 3);
   }
   add(v: Vendor, kind: string, r: { firstPass: boolean; rework: number; failed: boolean }): void {
+    this.t = readJson<Table>(file()) ?? this.t; // another trio window may have added results
     const o = { ...this.get(v, kind) };
     o.tasks++; o.rework += r.rework; if (r.firstPass) o.firstPass++; if (r.failed) o.failed++;
     (this.t[v] ??= {})[kind] = o;

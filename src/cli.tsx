@@ -8,6 +8,7 @@ import { Git } from './core/git.js';
 import { History, describe, transcript, when } from './core/history.js';
 import { killAll } from './core/proc.js';
 import { MODES, MODE_HELP, NAMES, VENDORS, type Host, type Mode, type TrioEvent, type Vendor } from './core/types.js';
+import { VERSION, versions } from './core/version.js';
 import { Team } from './engine/team.js';
 import { screen } from './ui/screen.js';
 import { signIn } from './ui/signin.js';
@@ -20,6 +21,7 @@ const HELP = `trio: Claude, GPT and Gemini as one coding team, on your own subsc
   trio -c                   open and continue the last chat
   trio history [n | words]  list saved chats, print one, or search them
   trio status               show what is installed and signed in
+  trio version              versions of trio and the three AI programs
   trio run "task"           whole team without the screen, prints as it goes
       --solo                one builder and one reviewer instead of the whole team
       --yes                 approve the plan and the project checks
@@ -66,13 +68,15 @@ function plain(e: TrioEvent): void {
 async function main(): Promise<number> {
   const { values: o, positionals: pos } = parseArgs({ allowPositionals: true, options: { mode: { type: 'string' }, yolo: { type: 'boolean' }, yes: { type: 'boolean' }, merge: { type: 'boolean' }, solo: { type: 'boolean' }, continue: { type: 'boolean', short: 'c' }, help: { type: 'boolean', short: 'h' }, version: { type: 'boolean', short: 'v' } } });
   if (o.help) { console.log(HELP); return 0; }
-  if (o.version) { console.log('trio 0.1.0'); return 0; }
+  if (o.version) { console.log(`trio ${VERSION}`); return 0; }
   const cfg = loadConfig();
   if (o.mode && !(MODES as readonly string[]).includes(o.mode)) { console.error(`Modes: ${MODES.map((m) => `${m} (${MODE_HELP[m]})`).join(', ')}`); return 2; }
   if (o.mode === 'yolo' && !o.yolo) { console.error('Use --yolo for that.'); return 2; }
   const mode = (o.yolo ? 'yolo' : o.mode ?? cfg.mode) as Mode;
   const root = (await Git.find(process.cwd()))?.root ?? realpathSync(process.cwd());
   const [cmd, ...rest] = pos;
+
+  if (cmd === 'version') { console.log((await versions(cfg)).join('\n')); return 0; }
 
   if (cmd === 'history') {
     const list = History.list(root), arg = rest.join(' ').trim();

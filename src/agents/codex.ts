@@ -1,6 +1,7 @@
 import { tmpdir } from 'node:os';
 import { run, which } from '../core/proc.js';
 import type { AuthState, ModelInfo, QuotaLine } from '../core/types.js';
+import { VERSION } from '../core/version.js';
 import { Agent, short, StoppedError, toError, type TurnOpts, type TurnResult } from './base.js';
 import { Rpc, RpcError } from './rpc.js';
 
@@ -8,6 +9,8 @@ type Json = Record<string, unknown>;
 interface Item extends Json { type: string; id: string }
 interface Live { o: TurnOpts; text: string; items: Map<string, Item>; turnId?: string; tokens: number; done: (e?: Error) => void; timerPaused?: boolean }
 interface Window_ { usedPercent: number; windowDurationMins: number | null; resetsAt: number | null }
+
+const LOOK_ONLY = '(In this step only plain looking commands run, one simple command at a time: cat, Get-Content, ls, rg, git diff, git log. Anything else is refused, so do not try to run code or change files.)';
 
 /** Drives your own installed `codex` through app-server, the same interface OpenAI's editor extension uses. */
 export class CodexAgent extends Agent {
@@ -26,7 +29,7 @@ export class CodexAgent extends Agent {
       onExit: (why) => { this.loaded.clear(); for (const l of [...this.live.values()]) l.done(new Error(why)); },
     });
     this.rpc = rpc;
-    this.ready = rpc.call('initialize', { clientInfo: { name: 'trio', title: 'Trio', version: '0.1.0' }, capabilities: null }, 30_000).then(() => { rpc.notify('initialized'); return rpc; });
+    this.ready = rpc.call('initialize', { clientInfo: { name: 'trio', title: 'Trio', version: VERSION }, capabilities: null }, 30_000).then(() => { rpc.notify('initialized'); return rpc; });
     return this.ready;
   }
 
@@ -34,8 +37,9 @@ export class CodexAgent extends Agent {
     if (o.signal?.aborted) throw new StoppedError();
     const rpc = await this.connect();
     const yolo = this.gate.mode === 'yolo' && o.access === 'write';
-    // Look-only turns are locked by the OS sandbox and may not even ask. Write turns ask trio about anything not known to be harmless.
-    const approvalPolicy = yolo || o.access === 'read' ? 'never' : 'untrusted';
+    // Look-only turns ask trio's gate too. With "never", Codex on Windows refused every command, even cat, so GPT planned and
+    // reviewed blind. On Windows a command the gate allows runs outside Codex's sandbox, so there the gate is the only wall.
+    const approvalPolicy = yolo ? 'never' : 'untrusted';
     const sandbox = yolo ? 'danger-full-access' : o.access === 'read' ? 'read-only' : 'workspace-write';
     const sandboxPolicy = yolo ? { type: 'dangerFullAccess' }
       : sandbox === 'read-only' ? { type: 'readOnly', networkAccess: false }
@@ -55,7 +59,7 @@ export class CodexAgent extends Agent {
       } };
       this.live.set(threadId, l);
       o.signal?.addEventListener('abort', stop);
-      rpc.call<{ turn: { id: string } }>('turn/start', { threadId, input: [{ type: 'text', text: o.prompt, text_elements: [] }], cwd: o.cwd, approvalPolicy, sandboxPolicy, ...(o.model ? { model: o.model } : {}), ...(o.effort ? { effort: o.effort } : {}) })
+      rpc.call<{ turn: { id: string } }>('turn/start', { threadId, input: [{ type: 'text', text: o.access === 'read' ? `${o.prompt}\n\n${LOOK_ONLY}` : o.prompt, text_elements: [] }], cwd: o.cwd, approvalPolicy, sandboxPolicy, ...(o.model ? { model: o.model } : {}), ...(o.effort ? { effort: o.effort } : {}) })
         .then((r) => { l.turnId = r.turn.id; }, (e: Error) => l.done(toError(e.message)));
     });
   }

@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
+import { isAbsolute, join } from 'node:path';
+import { HOME, writeJson } from '../core/config.js';
 import { killTree, onLines, run, start, which } from '../core/proc.js';
 import type { ActionKind, AuthState, ModelInfo, QuotaLine } from '../core/types.js';
 import { Agent, short, StoppedError, toError, type TurnOpts, type TurnResult } from './base.js';
@@ -17,10 +19,14 @@ export class ClaudeAgent extends Agent {
   private limits = new Map<string, QuotaLine>();
 
   private baseArgs(): string[] {
+    // Without this, Claude reads files and runs cat or grep without asking, so a .env would never reach trio's gate.
+    const settings = join(HOME, 'claude-settings.json');
+    writeJson(settings, { permissions: { ask: ['Bash', 'PowerShell', 'Read', 'Grep', 'Glob', 'Edit', 'Write', 'NotebookEdit', 'WebFetch', 'WebSearch'] } });
     return [...this.command.slice(1), '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
       '--permission-prompt-tool', 'stdio', '--permission-mode', 'manual',
-      // Only the project's own settings. Personal "always allow" rules would otherwise skip trio's gate.
-      '--setting-sources', 'project'];
+      // No settings of yours, because "always allow" rules would skip trio's gate. And none of the project's: they can hold
+      // commands (hooks) and servers that start by themselves, so a downloaded project could run anything on your computer.
+      '--setting-sources=', '--settings', settings];
   }
 
   async turn(o: TurnOpts): Promise<TurnResult> {
@@ -71,11 +77,12 @@ export class ClaudeAgent extends Agent {
     if (req.subtype !== 'can_use_tool') { send({ type: 'control_response', response: { subtype: 'error', request_id: m.request_id, error: 'not supported' } }); return; }
     const name = req.tool_name as string, input = (req.input ?? {}) as Json;
     const kind = kindOf(name);
-    const path = (input.file_path ?? input.notebook_path ?? input.path) as string | undefined;
+    const pattern = String((name === 'Grep' ? input.glob : name === 'Glob' ? input.pattern : '') ?? '');
+    const paths = [input.file_path ?? input.notebook_path ?? input.path, name === 'Grep' || isAbsolute(pattern) || pattern.includes('..') ? pattern : ''].filter((p): p is string => typeof p === 'string' && p !== '');
     const v = await this.gate.request({
       vendor: 'claude', label: o.label, access: o.access, cwd: o.cwd, kind, title: describe(name, input),
       ...(kind === 'command' ? { command: String(input.command ?? '') } : {}),
-      ...(path ? { paths: [path] } : {}),
+      ...(paths.length ? { paths } : {}), ...(name === 'Grep' && !input.glob && !input.type ? { sweep: true } : {}),
       detail: detail(input),
     }, o.signal);
     reply(v.allow ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: v.message ?? 'Not allowed.' });

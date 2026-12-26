@@ -4,6 +4,7 @@ import { describe, when, type ChatInfo } from '../core/history.js';
 import { run } from '../core/proc.js';
 import { MODES, MODE_HELP, NAMES, VENDORS, type Mode, type ModelInfo, type Vendor } from '../core/types.js';
 import { seatName } from '../engine/allocate.js';
+import { versions } from '../core/version.js';
 import type { Team } from '../engine/team.js';
 import type { Store } from './store.js';
 
@@ -20,13 +21,6 @@ const vendorOf = (s: string | undefined): Vendor | undefined => {
   const x = (s ?? '').toLowerCase();
   return ({ claude: 'claude', anthropic: 'claude', gpt: 'gpt', chatgpt: 'gpt', codex: 'gpt', openai: 'gpt', gemini: 'gemini', google: 'gemini', agy: 'gemini', antigravity: 'gemini' } as Record<string, Vendor>)[x];
 };
-const cache = new Map<Vendor, ModelInfo[]>();
-export async function models(team: Team, v: Vendor): Promise<ModelInfo[]> {
-  const hit = cache.get(v); if (hit) return hit;
-  const list = await team.agents[v].models();
-  if (list.length) cache.set(v, list);
-  return list;
-}
 const keyed = (labels: string[]): { key: string; label: string }[] => labels.map((label, i) => ({ key: String(i + 1), label }));
 
 /** Pick AI, model and effort from the live list of what your account really offers. */
@@ -38,7 +32,7 @@ async function pickSeat(c: Ctx, what: string, args: string, fixed?: Vendor): Pro
     vendor = ok[Number(await c.store.choose(`Who should be the ${what}?`, keyed(ok.map((v) => NAMES[v] + (c.team.available().includes(v) ? '' : ' (not ready)'))))) - 1]!;
   }
   let list: ModelInfo[] = [];
-  try { list = await models(c.team, vendor); } catch (e) { c.note('warn', `Could not read the model list from ${NAMES[vendor]}: ${(e as Error).message}`); }
+  try { list = await c.team.models(vendor); } catch (e) { c.note('warn', `Could not read the model list from ${NAMES[vendor]}: ${(e as Error).message}`); }
   let model = w[0], effort = w[1];
   if (!model && list.length) {
     const real = list.filter((m) => m.id !== 'default');
@@ -97,12 +91,13 @@ export const COMMANDS: Command[] = [
     }));
     const p = c.team.project;
     c.say(`${lines.join('\n')}\n\nManager: ${seatName(c.team.cfg.manager)}\nAdvisor: ${c.team.cfg.advisor ? seatName(c.team.cfg.advisor) : 'off'}\nMode: ${c.team.gate.mode}, council: ${c.team.cfg.council}\nPrepare: ${p.setup ?? 'nothing'}\nChecks: ${p.checks.join(', ') || 'none'}\nSaved chats: ${c.chats.list().length} (/history)${c.team.gate.rules.length ? `\nAlways allowed this session: ${c.team.gate.rules.map((r) => r.replace(/^\w+:/, '')).join(', ')}` : ''}`); } },
+  { name: 'version', help: 'versions of trio and the three AI programs', live: true, run: async (c) => c.say((await versions(c.team.cfg)).map((l) => `- ${l.replace(/\s+/, ' ')}`).join('\n')) },
   { name: 'scores', help: 'how each AI really did on past tasks', live: true, run: (c) => { const r = c.team.scores.rows(); c.say(r.length ? r.map((x) => `- **${NAMES[x.vendor]}** ${x.kind}: ${x.r.firstPass} of ${x.r.tasks} accepted first time, ${x.r.rework} rework rounds, ${x.r.failed} not accepted`).join('\n') : 'No finished tasks yet. Everyone starts equal.'); } },
   { name: 'login', args: '[ai]', help: 'pick an account to log in to, or name one', run: (c, a) => { if (c.team.busy) { c.note('warn', '/stop first, then sign in.'); return; } const v = vendorOf(a.trim()); c.leave({ why: 'login', ...(v ? { vendor: v } : {}) }); } },
   { name: 'use', args: '<ai> <on|off>', help: 'switch an AI on or off', run: async (c, a) => { const [n, s] = a.split(/\s+/); const v = vendorOf(n); if (!v || !/^(on|off)$/i.test(s ?? '')) { c.note('info', 'Example: /use gemini off'); return; } c.team.cfg.members[v].enabled = /on/i.test(s!); saveConfig(c.team.cfg); await c.team.refreshAuth(v); c.note('ok', `${NAMES[v]} is ${s!.toLowerCase()}.`); } },
   { name: 'council', args: '<full|light>', help: 'light skips the idea review and saves quota', live: true, run: (c, a) => { const m = a.trim(); if (m !== 'full' && m !== 'light') { c.note('info', `Now: ${c.team.cfg.council}. Choose /council full or /council light.`); return; } c.team.cfg.council = m; saveConfig(c.team.cfg); c.note('ok', `Council: ${m}`); } },
   { name: 'checks', args: '[cmd; cmd]', help: 'commands that prove the project works', live: true, run: (c, a) => { if (a.trim()) { c.team.project.checks = a.split(';').map((x) => x.trim()).filter(Boolean); c.team.project.confirmed = true; saveProject(c.team.root, c.team.project); } c.note('ok', `Prepare: ${c.team.project.setup ?? 'nothing'}. Checks: ${c.team.project.checks.join('; ') || 'none'}`); } },
-  { name: 'allow', args: '<command>', help: 'stop asking about a command this session', live: true, run: (c, a) => { if (!a.trim()) { c.note('info', 'Example: /allow npm run'); return; } c.team.gate.allowAlways(a); c.note('ok', `Always allowed this session: ${a.trim()}. Risky commands still ask.`); } },
+  { name: 'allow', args: '<command>', help: 'stop asking about a command this session', live: true, run: (c, a) => { if (!a.trim()) { c.note('info', 'Example: /allow npm run'); return; } if (c.team.gate.allowAlways(a)) c.note('ok', `Always allowed this session: ${a.trim()}. Risky commands still ask.`); else c.note('warn', `"${a.trim()}" can start anything, so it keeps asking. Name the exact command, for example /allow npm run lint.`); } },
   { name: 'history', args: '[number | words]', help: 'saved chats: list, reopen one, or search', live: true, run: (c, a) => {
     const list = c.chats.list(), arg = a.trim();
     if (!list.length) { c.note('info', 'No saved chats for this project yet.'); return; }

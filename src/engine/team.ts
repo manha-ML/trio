@@ -10,9 +10,11 @@ import { GeminiAgent } from '../agents/gemini.js';
 import { HOME, loadProject, projectDir, readJson, saveConfig, saveProject, writeJson, type Config, type ProjectConfig } from '../core/config.js';
 import { Gate } from '../core/gate.js';
 import { Git } from '../core/git.js';
+import { lock } from '../core/lock.js';
 import { run as exec, which } from '../core/proc.js';
+import { keyless, redact } from '../core/redact.js';
 import { Scores } from '../core/scores.js';
-import { NAMES, VENDORS, type Access, type AuthState, type Host, type Mode, type Seat, type TrioEvent, type Vendor } from '../core/types.js';
+import { NAMES, VENDORS, type Access, type AuthState, type Host, type Mode, type ModelInfo, type Seat, type TrioEvent, type Vendor } from '../core/types.js';
 import { allocate, clash, seatName } from './allocate.js';
 import { askJson } from './ask.js';
 import * as P from './prompts.js';
@@ -48,6 +50,7 @@ export class Team extends EventEmitter {
   private abort: AbortController | null = null;
   private mergeLock: Promise<unknown> = Promise.resolve();
   private seq = 0;
+  private held: (() => void)[] = [];
 
   constructor(readonly cfg: Config, readonly root: string, host: Host, mode: Mode, agents?: (g: Gate) => Record<Vendor, Agent>) {
     super();
@@ -65,9 +68,17 @@ export class Team extends EventEmitter {
   note(level: 'info' | 'ok' | 'warn' | 'error', text: string): void { this.send({ t: 'notice', level, text }); }
   private get store(): string { return projectDir(this.root); }
   private log(e: object): void {
-    try { mkdirSync(this.store, { recursive: true }); appendFileSync(join(this.store, 'log.jsonl'), JSON.stringify({ at: new Date().toISOString(), run: this.run?.id, ...e }) + '\n'); } catch { /* the log must never stop the work */ }
+    try { mkdirSync(this.store, { recursive: true, mode: 0o700 }); appendFileSync(join(this.store, 'log.jsonl'), JSON.stringify({ at: new Date().toISOString(), run: this.run?.id, ...e }, keyless) + '\n', { mode: 0o600 }); } catch { /* the log must never stop the work */ }
   }
-  private save(): void { if (this.run) writeJson(join(this.store, 'runs', this.run.id, 'run.json'), this.run); this.emit('event', { t: 'tick' }); }
+  private save(): void { if (this.run) this.keep(this.run); this.emit('event', { t: 'tick' }); }
+  /** Two trio windows must not work on the same run. Returns it as it is on disk now, because the other window may have moved it on. */
+  private take(run: Run): Run {
+    const dir = join(this.store, 'runs', run.id), give = lock(join(dir, 'open.lock'));
+    if (!give) throw new Error(`Another trio window is working on "${run.plan?.title ?? short(run.goal, 60)}". Continue there, or stop it there first.`);
+    this.held.push(give);
+    return readJson<Run>(join(dir, 'run.json')) ?? run;
+  }
+  private keep(run: Run): void { writeJson(join(this.store, 'runs', run.id, 'run.json'), run, keyless); }
   private wt(run: Run, name: string): string { return join(HOME, 'wt', `${run.id}`, name); }
   private ruleFiles(): string[] { return ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'CONTRIBUTING.md'].filter((f) => existsSync(join(this.root, f))); }
 
@@ -144,10 +155,10 @@ export class Team extends EventEmitter {
       if (e instanceof StoppedError || this.abort.signal.aborted) this.note('info', this.run?.status === 'building' ? 'Stopped. Nothing is lost: /resume continues.' : 'Stopped.');
       else if (e instanceof PausedError) this.note('warn', e.message);
       else this.note('error', (e as Error).message);
-    } finally { this.abort = null; this.active.clear(); this.emit('event', { t: 'tick' }); }
+    } finally { this.abort = null; this.active.clear(); for (const give of this.held.splice(0)) give(); this.emit('event', { t: 'tick' }); }
   }
   stop(): void { this.abort?.abort(); }
-  addNote(text: string): void { if (!this.run) return; this.run.notes.push(text); this.save(); this.note('info', 'Noted. Everyone sees it from their next step.'); }
+  addNote(text: string): void { if (!this.run) return; this.run.notes.push(this.withoutKeys(text)); this.save(); this.note('info', 'Noted. Everyone sees it from their next step.'); }
 
   /** Plain message: the manager answers, or decides it needs one engineer or the whole team. */
   async message(text: string): Promise<void> {
@@ -206,22 +217,31 @@ export class Team extends EventEmitter {
     });
   }
 
-  private async newRun(goal: string, solo: boolean): Promise<Run> {
+  /** What you ask of the team goes to all three companies and is saved, so a key does not belong in it. */
+  private withoutKeys(text: string): string {
+    const clean = redact(text);
+    if (clean !== text) this.note('warn', 'There was a key or password in that text. It was left out, so it is not sent to the AIs or saved. Put it in your .env file yourself.');
+    return clean;
+  }
+  private async newRun(asked: string, solo: boolean): Promise<Run> {
+    const goal = this.withoutKeys(asked);
     const git = await this.prepareGit();
     const base = (await git.head())!;
     const d = new Date();
     this.run = { id: `${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}-${randomBytes(2).toString('hex')}`, goal, base, startBranch: await git.branch(), status: 'planning', solo, createdAt: d.toISOString(), proposals: {}, critiques: {}, plan: null, signoffs: {}, tasks: [], notes: [], turns: 0, brokenBefore: [] };
-    this.save();
+    this.take(this.run); this.save();
     return this.run;
   }
   private git: Git | null = null;
+  private listen(g: Git): Git { g.onLeftOut = (f) => this.note('warn', `Left out of the commit, because it may hold secrets: ${f.join(', ')}`); return g; }
+  private async findGit(): Promise<Git | null> { const g = await Git.find(this.root); return g && this.listen(g); }
   private async prepareGit(): Promise<Git> {
     let g = await Git.find(this.root);
     if (!g) {
       if (await this.host.choose('This folder is not a git project. The team needs git to work in separate copies. Set it up?', [{ key: 'y', label: 'Yes, create it' }, { key: 'n', label: 'No, cancel' }]) !== 'y') throw new StoppedError();
       g = await Git.init(this.root);
     }
-    this.git = g;
+    this.git = this.listen(g);
     if (!(await g.head())) {
       const files = await g.dirty();
       if (files.length && await this.host.choose('There is no first commit yet. Commit the current files so the team can start from them?', [{ key: 'y', label: 'Yes, commit them' }, { key: 'n', label: 'No, cancel' }], files.slice(0, 12).join('\n')) !== 'y') throw new StoppedError();
@@ -274,7 +294,7 @@ export class Team extends EventEmitter {
         const others = shuffle(done().filter((x) => x !== v));
         const map = Object.fromEntries(others.map((x, i) => [String.fromCharCode(65 + i), x])) as Record<string, Vendor>;
         const shown = Object.entries(map).map(([l, x]) => P.showProposal(l, run.proposals[x]!)).join('\n\n');
-        run.critiques[v] = { map, c: (await this.json(this.worker(v), { label: 'review ideas', prompt: P.critique(run, shown), cwd, access: 'read' }, S.Critique)).value };
+        run.critiques[v] = { map, c: (await this.json(this.worker(v), { label: 'review ideas', prompt: P.critique(run, shown, this.ruleFiles()), cwd, access: 'read' }, S.Critique)).value };
         this.save();
       });
       const lines = done().map((v) => {
@@ -297,7 +317,7 @@ export class Team extends EventEmitter {
     const adv = this.advisor();
     if (adv) {
       this.phase('4. Advisor check', seatName(adv));
-      const a = await this.json(adv, { label: 'advise', prompt: P.advise(run, plan), cwd, access: 'read' }, S.Advice).then((x) => x.value, (e: Error) => { if (e instanceof StoppedError) throw e; this.note('warn', `No advice this time: ${short(e.message)}`); return null; });
+      const a = await this.json(adv, { label: 'advise', prompt: P.advise(run, plan, this.ruleFiles()), cwd, access: 'read' }, S.Advice).then((x) => x.value, (e: Error) => { if (e instanceof StoppedError) throw e; this.note('warn', `No advice this time: ${short(e.message)}`); return null; });
       if (a) {
         this.send({ t: 'msg', who: adv.vendor, role: 'advisor', text: `${a.verdict === 'go' ? 'Good to go.' : 'Change this first.'} ${a.note}${a.concerns.map((c) => `\n- ${c.severity}: ${c.text}${c.fix ? ` Fix: ${c.fix}` : ''}`).join('')}` });
         if (a.verdict === 'revise') { extra = `Your previous plan:\n${P.showPlan(plan)}\n\nThe advisor wants changes. Fix what is right and answer the rest under "objections":\n${a.concerns.map((c) => `- [${c.severity}] ${c.text} ${c.fix}`).join('\n')}`; plan = await write(); }
@@ -306,7 +326,7 @@ export class Team extends EventEmitter {
 
     for (let round = 0; ; round++) {
       this.phase('5. Agree and share the work', 'everyone says yes or no, and bids on the tasks');
-      await this.each(this.available(), async (v) => { run.signoffs[v] = (await this.json(this.worker(v), { label: 'sign-off', prompt: P.signoff(run, plan, this.recordText(v)), cwd, access: 'read' }, S.SignOff)).value; this.save(); });
+      await this.each(this.available(), async (v) => { run.signoffs[v] = (await this.json(this.worker(v), { label: 'sign-off', prompt: P.signoff(run, plan, this.recordText(v), this.ruleFiles()), cwd, access: 'read' }, S.SignOff)).value; this.save(); });
       const no = VENDORS.filter((v) => run.signoffs[v] && !run.signoffs[v]!.agree && run.signoffs[v]!.blocking);
       if (!no.length) break;
       for (const v of no) this.send({ t: 'msg', who: v, role: 'disagrees', text: run.signoffs[v]!.blocking! });
@@ -316,7 +336,7 @@ export class Team extends EventEmitter {
     }
     run.tasks = allocate(plan.tasks, run.signoffs, this.available(), this.scores);
     run.status = 'planned'; this.save();
-    writeFileSync(join(this.store, 'runs', run.id, 'plan.md'), P.showPlan(plan) + `\n\nWho does what:\n${run.tasks.map((t) => `- ${t.id}: ${NAMES[t.owner]}, reviewed by ${t.reviewer ? NAMES[t.reviewer] : 'nobody'} (${t.why})`).join('\n')}\n`);
+    writeFileSync(join(this.store, 'runs', run.id, 'plan.md'), redact(P.showPlan(plan) + `\n\nWho does what:\n${run.tasks.map((t) => `- ${t.id}: ${NAMES[t.owner]}, reviewed by ${t.reviewer ? NAMES[t.reviewer] : 'nobody'} (${t.why})`).join('\n')}\n`), { mode: 0o600 });
   }
   private recordText(v: Vendor): string {
     const rows = this.scores.rows().filter((r) => r.vendor === v);
@@ -331,7 +351,7 @@ export class Team extends EventEmitter {
     for (;;) {
       this.say(this.planText(run));
       if (this.gate.mode === 'yolo') return true;
-      const more = run.plan!.tasks.length * 2 + 1;
+      const n = run.plan!.tasks.length, more = n * 2 + 1 + (n > 1 ? (this.cfg.council === 'light' ? 1 : 2) : 0);
       const now = this.gate.mode === 'plan' ? null : this.gate.mode;
       const choices = [
         ...(now ? [{ key: 's', label: `Start in ${now} mode` }] : []),
@@ -402,10 +422,11 @@ export class Team extends EventEmitter {
 
   async resume(): Promise<void> {
     const over = (r: Run): boolean => ['merged', 'discarded', 'undone'].includes(r.status);
-    this.run ??= this.savedRuns().filter((r) => !over(r)).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0] ?? null;
+    const last = this.run ?? this.savedRuns().filter((r) => !over(r)).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0] ?? null;
+    this.run = last && !over(last) ? this.take(last) : last;
     const run = this.run;
     if (!run || over(run)) { this.note('info', 'There is nothing to continue.'); return; }
-    this.git ??= await Git.find(this.root);
+    this.git ??= await this.findGit();
     if (!this.git) throw new Error('This folder is not a git project any more.');
     this.phase(`Continuing: ${run.plan?.title ?? short(run.goal, 70)}`);
     if (run.status === 'planning') { await this.council(run); if (await this.approvePlan(run)) await this.build(run); }
@@ -480,8 +501,7 @@ export class Team extends EventEmitter {
         }
         s.status = 'reviewing'; this.save();
         const rv = await this.reviewTurn(run, s, t, dir, w, diff, this.report(run, cs), history);
-        const serious = rv.issues.filter((i) => i.severity !== 'minor');
-        if (rv.verdict === 'approve' || !serious.length) {
+        if (!S.seriousIssues(rv).length) {
           if (await this.join(run, s, t, dir, branch)) { this.scores.add(s.owner, t.kind, { firstPass: round === 0 && s.owner === owner && attempt === 0, rework: round, failed: false }); return; }
           break;
         }
@@ -529,7 +549,7 @@ export class Team extends EventEmitter {
   private async help(run: Run, s: TaskState, t: Task, dir: string, q: string): Promise<string> {
     const adv = this.advisor(), helper = adv && adv.vendor !== s.owner ? adv : this.available().filter((v) => v !== s.owner).map((v) => this.worker(v))[0];
     if (!helper) return this.host.text(`${NAMES[s.owner]} asks about ${t.id}: ${q}`);
-    const r = await this.turn(helper, { label: `helps ${t.id}`, prompt: P.consult(run, t, q), cwd: dir, access: 'read' });
+    const r = await this.turn(helper, { label: `helps ${t.id}`, prompt: P.consult(run, t, q, this.ruleFiles()), cwd: dir, access: 'read' });
     const m = /^\s*ASK USER:\s*([\s\S]+)/i.exec(r.text);
     if (m) return this.host.text(`${t.id} needs your decision: ${m[1]!.trim()}`);
     this.send({ t: 'msg', who: helper.vendor, role: `helps ${t.id}`, text: r.text });
@@ -545,9 +565,9 @@ export class Team extends EventEmitter {
       }
       s.reviewer = v; this.save();
       try {
-        const r = (await this.json(this.worker(v), { label: `reviews ${t.id}`, prompt: P.review(run, t, w, diff, checks, before), cwd: dir, access: 'read' }, S.Review)).value;
+        const r = (await this.json(this.worker(v), { label: `reviews ${t.id}`, prompt: P.review(run, t, w, diff, checks, before, this.ruleFiles()), cwd: dir, access: 'read' }, S.Review, S.reviewProblems)).value;
         if (await this.git!.restore(dir)) this.note('warn', `${NAMES[v]} changed files while reviewing ${t.id}. The changes were removed.`);
-        this.send({ t: 'msg', who: v, role: `reviews ${t.id}`, text: `${r.verdict === 'approve' ? 'Approved.' : 'Needs changes.'} ${r.summary}${r.issues.map((i) => `\n- ${i.severity}: ${i.file ? `${i.file}: ` : ''}${i.text}`).join('')}` });
+        this.showReview(v, `reviews ${t.id}`, r);
         return r;
       } catch (e) {
         if (e instanceof StoppedError) throw e;
@@ -556,6 +576,10 @@ export class Team extends EventEmitter {
         this.note('warn', `${NAMES[failed]} could not review ${t.id}: ${short((e as Error).message, 160)}`);
       }
     }
+  }
+
+  private showReview(who: Vendor, role: string, r: S.Review): void {
+    this.send({ t: 'msg', who, role, text: `${S.seriousIssues(r).length ? 'Needs changes.' : 'Approved.'} ${r.summary}${r.issues.map((i) => `\n- ${i.severity}: ${i.file ? `${i.file}: ` : ''}${i.text}`).join('')}` });
   }
 
   /** Add an accepted task to the shared result, one at a time. */
@@ -593,15 +617,30 @@ export class Team extends EventEmitter {
     this.phase(run.solo ? 'Final check' : '7. Final check', 'everything together');
     await this.prepareCopy(main);
     let cs = await this.checks(main);
-    for (let i = 0; i < 2; i++) {
-      const bad = cs.filter((c) => !c.ok && !run.brokenBefore.includes(c.cmd));
-      if (!bad.length) break;
+    const repair = async (what: string, problems: string): Promise<void> => {
       const v = this.available().sort((a, b) => this.scores.rate(b, 'bugfix') - this.scores.rate(a, 'bugfix'))[0];
-      if (!v) break;
-      this.note('warn', `Together, ${bad.map((c) => c.cmd).join(', ')} failed. ${NAMES[v]} fixes it.`);
-      await this.json(this.worker(v), { label: 'joint fix', prompt: `${P.CHARTER}\n\nEvery task passed on its own, but these checks fail now that all work is together. Find the real cause and fix it. Do not weaken tests.\n\nGoal:\n${run.goal}\n\n${bad.map((c) => `${c.cmd}\n${c.tail}`).join('\n\n')}${P.fix('').trimStart()}`, cwd: main, access: 'write' }, S.Work);
+      if (!v) throw new PausedError('Paused: nobody is free to fix the last problems. Your work is saved; /resume when an AI is back.');
+      this.note('warn', `${what} ${NAMES[v]} fixes it.`);
+      run.jointFix = true; this.save();
+      await this.json(this.worker(v), { label: 'joint fix', prompt: `${P.CHARTER}\n\nEvery task passed on its own, but there are problems now that all work is together. Find the real cause and fix it. Do not weaken tests.\n\nGoal:\n${run.goal}\n\n${problems}\n\n${P.fix('').trimStart()}`, cwd: main, access: 'write' }, S.Work);
       await git.commitAll(main, 'Fix after joining all tasks');
       cs = await this.checks(main);
+    };
+    const failing = (): Check[] => cs.filter((c) => !c.ok && !run.brokenBefore.includes(c.cmd));
+    for (let i = 0; i < 2 && failing().length; i++) await repair(`Together, ${failing().map((c) => c.cmd).join(', ')} failed.`, failing().map((c) => `${c.cmd}\n${c.tail}`).join('\n\n'));
+    // One task alone was already reviewed as a whole. Two or more, or a fix nobody has seen, get a look at everything together.
+    run.open = [];
+    const list = (x: string[]): string => x.map((o) => `- ${o}`).join('\n');
+    if (run.jointFix || run.tasks.filter((t) => t.status === 'merged').length > 1) {
+      const first = await this.reviewAll(run, cs, '');
+      let open = first ?? ['Nobody but the authors looked at everything together, because no other AI was free.'];
+      if (first?.length) {
+        await repair('The final review found something serious.', `The final review found:\n${list(first)}`);
+        // No second look is not the same as a good second look.
+        open = await this.reviewAll(run, cs, list(first)) ?? first.map((x) => `${x} (a fix was made, but nobody was free to check it)`);
+      }
+      run.open = open; this.save();
+      if (open.length) this.note('warn', `Still open after the final review:\n${list(open)}`);
     }
     await git.restore(main);
     const lines = run.tasks.map((s) => `${s.id} ${run.plan!.tasks.find((t) => t.id === s.id)!.title}: ${s.status}${s.note ? ` (${s.note})` : ''}. ${s.summary ?? ''}`).join('\n');
@@ -611,21 +650,42 @@ export class Team extends EventEmitter {
       this.send({ t: 'msg', who: m.vendor, role: 'manager', text: `**${r.headline}**\n${r.changed.map((x) => `- ${x}`).join('\n')}${r.how_to_try.length ? `\n\n**Try it**\n${r.how_to_try.map((x) => `- ${x}`).join('\n')}` : ''}${r.caveats.length ? `\n\n**Know this first**\n${r.caveats.map((x) => `- ${x}`).join('\n')}` : ''}` });
     } catch (e) { if (e instanceof StoppedError) throw e; this.note('warn', `No written report: ${short((e as Error).message)}`); }
     await git.restore(main);
-    const failing = cs.filter((c) => !c.ok);
-    if (failing.length) this.note('warn', `Checks that fail: ${failing.map((c) => c.cmd).join(', ')}`); else if (cs.length) this.note('ok', `All checks pass: ${cs.map((c) => c.cmd).join(', ')}`);
+    const red = cs.filter((c) => !c.ok);
+    if (red.length) this.note('warn', `Checks that fail: ${red.map((c) => c.cmd).join(', ')}`); else if (cs.length) this.note('ok', `All checks pass: ${cs.map((c) => c.cmd).join(', ')}`);
     run.status = 'ready'; this.save();
     await this.offer(run);
   }
 
+  /** The whole result, seen by AIs other than the manager: two in a full council, one in a light one. Returns the serious problems, or null when nobody could look. */
+  private async reviewAll(run: Run, cs: Check[], before: string): Promise<string[] | null> {
+    const git = this.git!, main = this.wt(run, 'main'), lead = this.manager().vendor;
+    const who = this.available().filter((v) => v !== lead).slice(0, this.cfg.council === 'light' ? 1 : 2);
+    if (!who.length) return null;
+    if (!before) this.phase('Final review', `${who.map((v) => NAMES[v]).join(' and ')} check everything together`);
+    await git.restore(main);
+    const tasks = run.tasks.map((s) => `- ${s.id} ${run.plan!.tasks.find((t) => t.id === s.id)!.title}: ${s.status === 'merged' ? 'done' : s.status}`).join('\n');
+    const prompt = P.finalReview(run, tasks, await git.diff(main, run.base), this.report(run, cs), before, this.ruleFiles()), found: string[] = [];
+    let answers = 0;
+    await this.each(who, async (v) => {
+      const r = (await this.json(this.worker(v), { label: 'final review', prompt, cwd: main, access: 'read' }, S.Review, S.reviewProblems)).value;
+      answers++; this.showReview(v, 'final review', r);
+      for (const i of S.seriousIssues(r)) found.push(`${i.severity}: ${i.file ? `${i.file}: ` : ''}${i.text}`);
+    });
+    if (await git.restore(main)) this.note('warn', 'A reviewer changed files. The changes were removed.');
+    return answers ? found : null;
+  }
+
   private async offer(run: Run): Promise<void> {
-    const a = await this.host.choose(`Bring the result into your branch "${run.startBranch}"?`, [{ key: 'm', label: 'Yes, merge it' }, { key: 'l', label: 'Later, I want to look first (/diff, /merge)' }, { key: 'd', label: 'Throw it away' }], await this.git!.stat(this.wt(run, 'main'), run.base));
+    const a = await this.host.choose(`Bring the result into your branch "${run.startBranch}"?`, [{ key: 'm', label: 'Yes, merge it' }, { key: 'l', label: 'Later, I want to look first (/diff, /merge)' }, { key: 'd', label: 'Throw it away' }], `${run.open?.length ? `Still open after the final review:\n${run.open.map((o) => `- ${o}`).join('\n')}\n\n` : ''}${await this.git!.stat(this.wt(run, 'main'), run.base)}`);
     if (a === 'm') await this.merge(); else if (a === 'd') await this.discard();
     else this.note('info', `Kept on branch trio/${run.id}/main. Look at it in ${this.wt(run, 'main')}`);
   }
   async diff(): Promise<string> { const r = this.need(); return this.git!.diff(this.wt(r, 'main'), r.base, 20_000); }
   private need(): Run { if (!this.run || !this.git || !existsSync(this.wt(this.run, 'main'))) throw new Error('There is no team result to use. Start one, or /resume an old one.'); return this.run; }
   async merge(): Promise<void> {
-    const run = this.need(), git = this.git!, now = await git.branch();
+    this.run = this.take(this.need());
+    const run = this.run, git = this.git!, now = await git.branch();
+    if (run.status === 'merged') { this.note('info', 'That result is already in your branch. /undo takes it out again.'); return; }
     if (run.status !== 'ready') throw new Error('The team has not finished yet.');
     if (now !== run.startBranch) throw new Error(`You are on "${now}", but this work started from "${run.startBranch}". Switch back first, then /merge.`);
     const before = await git.head();
@@ -638,11 +698,13 @@ export class Team extends EventEmitter {
   }
   /** Take the last merge back out of your branch. Your own uncommitted, newer or pushed work is never lost. */
   async undo(): Promise<void> {
-    this.git ??= await Git.find(this.root);
+    this.git ??= await this.findGit();
     const git = this.git;
     const saved = this.savedRuns().filter((r) => r.status === 'merged' && r.merge).sort((a, b) => b.merge!.at.localeCompare(a.merge!.at))[0];
     if (!git || !saved?.merge) { this.note('info', 'There is no merge by the team to undo.'); return; }
-    const run = this.run?.id === saved.id ? this.run : saved, { before, commit } = saved.merge, now = await git.branch(), title = run.plan?.title ?? short(run.goal, 70);
+    const run = this.take(saved); if (this.run?.id === run.id) this.run = run;
+    if (run.status !== 'merged') { this.note('info', 'There is no merge by the team to undo.'); return; }
+    const { before, commit } = saved.merge, now = await git.branch(), title = run.plan?.title ?? short(run.goal, 70);
     if (now !== run.startBranch) throw new Error(`"${title}" was merged into "${run.startBranch}", but you are on "${now}". Switch back first, then /undo.`);
     if (!(await git.contains(commit))) { this.note('info', `"${title}" is not in this branch any more, so there is nothing to undo.`); return; }
     // Moving the branch back is only right while the merge is the newest commit and nobody else has it.
@@ -653,7 +715,7 @@ export class Team extends EventEmitter {
     if (a !== 'y') { this.note('info', 'Nothing was changed.'); return; }
     const r = back ? await git.moveBack(before) : await git.revertMerge(commit);
     if (!r.ok) throw new Error(`Could not undo: ${short(r.err || r.out, 300)}. Your branch is as it was. If you have uncommitted changes in the same files, commit them first and try /undo again.`);
-    run.status = 'undone'; writeJson(join(this.store, 'runs', run.id, 'run.json'), run); this.emit('event', { t: 'tick' });
+    run.status = 'undone'; this.keep(run); this.emit('event', { t: 'tick' });
     this.note('ok', `"${title}" is out of ${now}. Nothing was pushed. To bring it back: ${back ? `git merge ${commit.slice(0, 10)}` : 'git revert HEAD'}`);
   }
   private savedRuns(): Run[] {
@@ -661,9 +723,10 @@ export class Team extends EventEmitter {
     return existsSync(dir) ? readdirSync(dir).map((d) => readJson<Run>(join(dir, d, 'run.json'))).filter((r): r is Run => r !== null) : [];
   }
   async discard(): Promise<void> {
-    const run = this.run;
-    if (!run) { this.note('info', 'There is nothing to throw away.'); return; }
-    this.git ??= await Git.find(this.root);
+    if (!this.run) { this.note('info', 'There is nothing to throw away.'); return; }
+    const run = this.run = this.take(this.run);
+    if (run.status === 'merged' || run.status === 'undone') { this.note('info', 'That run is already in your branch. /undo takes it out again.'); return; }
+    this.git ??= await this.findGit();
     run.status = 'discarded'; this.save(); await this.clean(run); this.run = null;
     this.note('ok', 'Thrown away. Your branch was never touched.');
   }
@@ -674,7 +737,15 @@ export class Team extends EventEmitter {
     try { rmSync(join(HOME, 'wt', run.id), { recursive: true, force: true }); } catch { /* only an empty folder */ }
   }
   forgetChats(): void { this.chats = {}; this.seen = {}; }
-  resetAgent(v: Vendor): void { this.agents[v].dispose(); this.resting.delete(v); }
+  private lists = new Map<Vendor, ModelInfo[]>();
+  /** What your account offers. Kept until you sign in again, because another account can offer other models. */
+  async models(v: Vendor): Promise<ModelInfo[]> {
+    const hit = this.lists.get(v); if (hit) return hit;
+    const list = await this.agents[v].models();
+    if (list.length) this.lists.set(v, list);
+    return list;
+  }
+  resetAgent(v: Vendor): void { this.agents[v].dispose(); this.resting.delete(v); this.lists.delete(v); }
   installed(v: Vendor): boolean { return which((this.cfg.commands[v] ?? [{ claude: 'claude', gpt: 'codex', gemini: 'agy' }[v]])[0]!) !== null; }
   dispose(): void { this.stop(); for (const v of VENDORS) this.agents[v].dispose(); }
 }

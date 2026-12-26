@@ -43,19 +43,31 @@ export function readJson<T>(file: string): T | null {
   catch (e) { throw new Error(`${file} is not valid JSON: ${(e as Error).message}`); }
 }
 
-/** Write to a side file and rename, so a crash can never leave half a file behind. */
-export function writeJson(file: string, value: unknown): void {
-  mkdirSync(join(file, '..'), { recursive: true });
+/** Write to a side file and rename, so a crash can never leave half a file behind. Only you can read what trio stores. */
+export function writeJson(file: string, value: unknown, replacer?: (key: string, v: unknown) => unknown): void {
+  mkdirSync(join(file, '..'), { recursive: true, mode: 0o700 });
   const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n');
+  writeFileSync(tmp, JSON.stringify(value, replacer, 2) + '\n', { mode: 0o600 });
   renameSync(tmp, file);
 }
 
 export function loadConfig(): Config {
   const saved = readJson<Partial<Config>>(join(HOME, 'config.json')) ?? {};
-  return { ...structuredClone(DEFAULTS), ...saved, members: { ...structuredClone(DEFAULTS.members), ...saved.members } };
+  const c = { ...structuredClone(DEFAULTS), ...saved, members: { ...structuredClone(DEFAULTS.members), ...saved.members } };
+  known = structuredClone(c);
+  return c;
 }
-export const saveConfig = (c: Config): void => writeJson(join(HOME, 'config.json'), c);
+/** The settings as this window last read or wrote them. */
+let known: Config = structuredClone(DEFAULTS);
+const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+/** Writes only what changed here, so a second trio window does not put back what the first one changed. */
+export function saveConfig(c: Config): void {
+  const file = join(HOME, 'config.json'), now = readJson<Partial<Config>>(file) ?? structuredClone(c);
+  const changed = Object.fromEntries(Object.entries(c).filter(([k, v]) => k !== 'members' && !same(v, known[k as keyof Config])));
+  const members = { ...c.members, ...now.members, ...Object.fromEntries(Object.entries(c.members).filter(([v, m]) => !same(m, known.members[v as Vendor]))) };
+  writeJson(file, { ...now, ...changed, members });
+  known = structuredClone(c);
+}
 
 /** Everything trio stores about a project lives here, never inside the repo. */
 export function projectDir(root: string): string {

@@ -1,5 +1,6 @@
 import { tmpdir } from 'node:os';
 import { run, which } from '../core/proc.js';
+import { VERSION } from '../core/version.js';
 import type { ActionKind, AuthState, ModelInfo, QuotaLine } from '../core/types.js';
 import { Agent, short, StoppedError, toError, type TurnOpts, type TurnResult } from './base.js';
 import { Rpc, RpcError } from './rpc.js';
@@ -33,7 +34,7 @@ export class GeminiAgent extends Agent {
       onExit: () => { this.sessions.clear(); },
     });
     this.rpc = rpc;
-    this.ready = rpc.call<{ agentCapabilities?: { sessionCapabilities?: { resume?: unknown } } }>('initialize', { protocolVersion: 1, clientInfo: { name: 'trio', title: 'Trio', version: '0.1.0' }, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } }, 30_000)
+    this.ready = rpc.call<{ agentCapabilities?: { sessionCapabilities?: { resume?: unknown } } }>('initialize', { protocolVersion: 1, clientInfo: { name: 'trio', title: 'Trio', version: VERSION }, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } }, 30_000)
       .then((r) => { this.canResume = Boolean(r.agentCapabilities?.sessionCapabilities?.resume); return rpc; });
     return this.ready;
   }

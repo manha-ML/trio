@@ -2,7 +2,6 @@ import { Box, Static, Text, useApp, useInput, usePaste, useWindowSize } from 'in
 import { useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react';
 import { MODES, MODE_HELP, NAMES, type Mode, type Vendor } from '../core/types.js';
 import { prettyCommand } from '../core/gate.js';
-import { rememberKey } from '../core/risk.js';
 import { seatName } from '../engine/allocate.js';
 import type { Active } from '../engine/team.js';
 import { COMMANDS, submit, type Ctx } from './commands.js';
@@ -85,7 +84,7 @@ function Live({ ctx, width }: { ctx: Ctx; width: number }): ReactNode {
 function Card({ p, more, width, onReason }: { p: Exclude<Prompt, { kind: 'text' }>; more: number; width: number; onReason: () => void }): ReactNode {
   const approve = p.kind === 'approve';
   const opts = approve
-    ? [{ key: 'y', label: 'Yes' }, ...(p.canRemember ? [{ key: 'a', label: `Yes, and stop asking about ${p.req.kind === 'command' ? `"${rememberKey(p.req.command ?? '')}"` : p.req.kind === 'edit' ? 'file edits' : 'this'} this session` }] : []), { key: 'n', label: 'No, and tell it what to do instead' }]
+    ? [{ key: 'y', label: 'Yes' }, ...(p.canRemember ? [{ key: 'a', label: `Yes, and stop asking about ${p.always ?? 'this'} this session` }] : []), { key: 'n', label: 'No, and tell it what to do instead' }]
     : p.choices;
   const [i, setI] = useState(approve && p.risky ? opts.length - 1 : 0);
   const [filter, setFilter] = useState('');

@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { projectDir } from './config.js';
+import { redact } from './redact.js';
 import { NAMES, type TrioEvent, type Vendor } from './types.js';
 
 export type Entry = { at: string } & Extract<TrioEvent, { t: 'msg' | 'phase' | 'notice' }>;
@@ -9,15 +10,8 @@ export type Entry = { at: string } & Extract<TrioEvent, { t: 'msg' | 'phase' | '
 export interface ChatState { chats: Partial<Record<Vendor, string>>; seen: Partial<Record<Vendor, number>> }
 export interface ChatInfo { id: string; startedAt: string; lastAt: string; title: string; messages: number }
 
-/** Things shaped like keys are blanked before anything is written, so a pasted key never lands on disk or reaches another AI. */
-const SECRETS: RegExp[] = [
-  /\bsk-[A-Za-z0-9_-]{20,}/g, /\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}/g, /\bgithub_pat_[A-Za-z0-9_]{30,}/g,
-  /\bAIza[0-9A-Za-z_-]{30,}/g, /\bya29\.[0-9A-Za-z_-]{20,}/g, /\bxox[abprs]-[A-Za-z0-9-]{10,}/g, /\bAKIA[0-9A-Z]{16}\b/g,
-  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g,
-  /\b(rzp|sk|pk|rk)_(live|test)_[A-Za-z0-9]{10,}/g,
-];
-export const redact = (s: string): string => SECRETS.reduce((t, re) => t.replace(re, '[key removed]'), s);
+/** Keys are blanked before anything is written, so a pasted key never lands on disk or reaches another AI. */
+export { redact };
 
 const speaker = (e: Extract<Entry, { t: 'msg' }>): string => (e.who === 'you' ? 'You' : e.who === 'trio' ? 'trio' : `${NAMES[e.who]}${e.role && e.role !== 'chat' ? `, ${e.role}` : ''}`);
 export const when = (iso: string): string => new Date(iso).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
@@ -61,7 +55,7 @@ export class History {
     if (this.onDisk) { this.write(entry); return; }
     // Nothing is saved until somebody actually says something, so opening and closing trio leaves no empty files.
     if (entry.t !== 'msg') return;
-    mkdirSync(History.dir(this.root), { recursive: true });
+    mkdirSync(History.dir(this.root), { recursive: true, mode: 0o700 });
     this.write({ t: 'meta', id: this.id, startedAt: this.entries[0]!.at, root: this.root });
     for (const x of this.entries) this.write(x);
     this.onDisk = true;

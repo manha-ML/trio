@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdtempSync, readFileSync, realpathSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -40,6 +40,26 @@ test('keys are removed before anything is written', () => {
   for (const k of keys) assert.ok(!disk.includes(k.slice(0, 24)), k.slice(0, 8));
   assert.match(disk, /key removed/); assert.match(disk, /thanks/);
   assert.equal(redact('skip this sketch and task-list'), 'skip this sketch and task-list');
+});
+
+test('more kinds of keys and passwords are removed, and ordinary text and code stay as they are', () => {
+  const a = (n) => 'aB3d'.repeat(n);
+  for (const [before, key, after] of [['', 'npm_' + a(9), ''], ['', 'glpat-' + a(5), ''], ['', 'whsec_' + a(8), ''], ['', 'SG.' + a(5) + '.' + a(8), ''], ['', 'hf_' + a(9), ''], ['', 'GOCSPX-' + a(7), ''], ['', 'ASIA' + 'ABCD'.repeat(4), ''],
+    ['postgres://app:', 'S3cret' + 'Pw', '@db.example.com/x'], ['https://bot:', a(6), '@github.com/x/y'], ['DB_PASSWORD' + '=', 'S3cret' + 'Pw99', ''], ['STRIPE_SECRET_KEY' + ': "', 'abc' + '12345678', '"'], ['"password"' + ': "', 'hunter' + '2hunter2', '"'], ['Authorization: Bearer ', a(8), '']])
+    assert.equal(redact(`x ${before}${key}${after} y`), `x ${before}[key removed]${after} y`, `${before}${key.slice(0, 6)}`);
+  for (const s of ['const token = getToken(user1);', 'API_KEY=process.env.API_KEY2', 'password: string; // min 8', 'MAX_TOKENS=100000', 'http://localhost:3000/a@b', 'commit 86d91d4c0f0b1a2c3d4e5f60718293a4b5c6d7e8', 'sk-learn', 'npm_config_registry', 'git@github.com:a/b.git', 'if (password.length < 12) return "password too short";'])
+    assert.equal(redact(s), s);
+});
+
+test('a key pasted into a task is in no file trio writes and reaches no AI; what is saved can still be read', async () => {
+  const repo = tempRepo({ 'a.txt': 'x' }), log = [], notes = [], half = '-----BEGIN ' + 'PRIVATE KEY-----\nMIIabc'; // no END line: it must not swallow the rest of the file
+  const team = new Team(structuredClone(DEFAULTS), repo.dir, new ScriptHost(), 'auto', () => Object.fromEntries(['claude', 'gpt', 'gemini'].map((v) => [v, new FakeAgent(v, async (_v, o) => (o.label === 'idea' ? j({ approach: `I saw ${fakeKey}`, decisions: [] }) : { text: `it says ${fakeKey}` }), log)])));
+  team.on('event', (e) => e.t === 'notice' && notes.push(e.text)); await team.refreshAuth();
+  await team.start(() => team.askAll('q')); await team.start(() => team.team(`use ${fakeKey} and ${half}`));
+  const files = readdirSync(HOME, { recursive: true }).map(String).filter((f) => /\.(json|jsonl|md)$/.test(f) && !f.startsWith('wt'));
+  assert.ok(files.some((f) => f.endsWith('log.jsonl')) && files.some((f) => f.endsWith('run.json')));
+  for (const f of files) { const text = readFileSync(join(HOME, f), 'utf8'); assert.ok(!text.includes(fakeKey) && !text.includes('MIIabc'), f); if (f.endsWith('run.json')) assert.equal(JSON.parse(text).id, team.run.id); }
+  assert.ok(log.filter((x) => x.label === 'idea').every((x) => !x.prompt.includes(fakeKey))); assert.match(notes.join('\n'), /It was left out/);
 });
 
 test('reopen, search, typed-line recall, and a half-written last line does not break reading', () => {

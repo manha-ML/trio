@@ -1,6 +1,6 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { spawn as nodeSpawn, spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { accessSync, constants, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, isAbsolute, join } from 'node:path';
 import { spawn } from 'cross-spawn';
@@ -24,25 +24,30 @@ export function cleanEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv 
   return { ...env, ...extra };
 }
 
+const runnable = (f: string): boolean => { try { accessSync(f, constants.X_OK); return statSync(f).isFile(); } catch { return false; } };
 export function which(cmd: string): string | null {
-  if (isAbsolute(cmd)) return existsSync(cmd) ? cmd : null;
+  if (isAbsolute(cmd)) return runnable(cmd) ? cmd : null;
   const env = cleanEnv();
   const pathKey = Object.keys(env).find((k) => k.toLowerCase() === 'path') ?? 'PATH';
-  const exts = WIN ? (process.env.PATHEXT ?? '.EXE;.CMD;.BAT').split(';') : [''];
+  const known = WIN ? (process.env.PATHEXT ?? '.EXE;.CMD;.BAT').split(';') : [];
+  const exts = !WIN || known.some((x) => x && cmd.toLowerCase().endsWith(x.toLowerCase())) ? [''] : known;
   for (const dir of (env[pathKey] ?? '').split(delimiter)) {
-    if (!dir) continue;
-    for (const ext of exts) { const f = join(dir, cmd + ext); if (existsSync(f)) return f; }
+    // "." or "bin" on PATH would mean a folder inside whatever project is open.
+    if (!isAbsolute(dir)) continue;
+    for (const ext of exts) { const f = join(dir, cmd + ext); if (runnable(f)) return f; }
   }
   return null;
 }
 
 const live = new Set<ChildProcessWithoutNullStreams>();
+const TASKKILL = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe');
 
 /** Kill the CLI and everything it started. A plain kill() leaves dev servers and test runners behind. */
 export function killTree(p: ChildProcessWithoutNullStreams): void {
   live.delete(p);
   if (p.pid === undefined || p.exitCode !== null || p.signalCode !== null) return;
-  if (WIN) { spawnSync('taskkill', ['/pid', String(p.pid), '/T', '/F'], { windowsHide: true }); return; }
+  // With a time limit: without one, a taskkill that hangs would freeze trio while it quits.
+  if (WIN) { spawnSync(TASKKILL, ['/pid', String(p.pid), '/T', '/F'], { windowsHide: true, timeout: 5000 }); return; }
   try { process.kill(-p.pid, 'SIGTERM'); } catch { p.kill('SIGTERM'); }
   const pid = p.pid;
   setTimeout(() => { if (p.exitCode === null && p.signalCode === null) try { process.kill(-pid, 'SIGKILL'); } catch { /* already gone */ } }, 2000).unref();
@@ -50,9 +55,24 @@ export function killTree(p: ChildProcessWithoutNullStreams): void {
 export function killAll(): void { for (const p of [...live]) killTree(p); }
 process.on('exit', killAll);
 
+/**
+ * Windows looks in the current folder before PATH, and that folder is the user's project. So a project could carry its own
+ * git.cmd or claude.cmd and have it run. Programs are therefore started by their full path, never by name alone.
+ * They get the same rule for what they start themselves, because a .cmd shim starts "node" by name: the variable is for
+ * cmd.exe, and entries like "." leave PATH. Your project's own checks are not started this way and keep your PATH as it is.
+ */
+function strictEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
+  const env = cleanEnv(extra);
+  for (const k of Object.keys(env)) if (k.toLowerCase() === 'path') env[k] = (env[k] ?? '').split(delimiter).filter((d) => isAbsolute(d)).join(delimiter);
+  if (WIN) env.NoDefaultCurrentDirectoryInExePath = '1';
+  return env;
+}
+/** If it is not on PATH we say so by a name that cannot exist, so nothing in the project can answer to it. */
+const program = (cmd: string): string => which(cmd) ?? (isAbsolute(cmd) ? cmd : join(homedir(), '.trio', 'not-installed', cmd));
+
 /** cross-spawn finds .cmd shims on Windows. Prompts never go in args: cmd.exe breaks on newlines and quotes. */
 export function start(cmd: string, args: string[], o: { cwd: string; env?: Record<string, string> }): ChildProcessWithoutNullStreams {
-  const p = spawn(cmd, args, { cwd: o.cwd, env: cleanEnv(o.env), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: !WIN }) as ChildProcessWithoutNullStreams;
+  const p = spawn(program(cmd), args, { cwd: o.cwd, env: strictEnv(o.env), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: !WIN }) as ChildProcessWithoutNullStreams;
   live.add(p);
   p.on('exit', () => live.delete(p));
   p.stdin.on('error', () => { /* the process went away; its exit handler reports it */ });
@@ -85,7 +105,9 @@ export function run(cmd: string, args: string[], o: { cwd: string; ms?: number; 
 /** Hand the real terminal to a vendor's own command, used for sign-in and installs. */
 export function handover(cmd: string, args: string[], shell = false): Promise<number> {
   return new Promise((resolve) => {
-    const p = shell ? nodeSpawn(cmd, { stdio: 'inherit', shell: true, env: cleanEnv() }) : spawn(cmd, args, { stdio: 'inherit', env: cleanEnv() });
+    // Run from the home folder: these are installers and sign-ins, and the open project has no say in them.
+    const o = { stdio: 'inherit' as const, cwd: homedir(), env: strictEnv() };
+    const p = shell ? nodeSpawn(cmd, { ...o, shell: true }) : spawn(program(cmd), args, o);
     p.on('error', () => resolve(127));
     p.on('close', (c) => resolve(c ?? 1));
   });

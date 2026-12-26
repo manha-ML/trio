@@ -4,7 +4,14 @@ import type { Vendor } from '../core/types.js';
 export const KINDS = ['frontend', 'backend', 'data', 'infra', 'tests', 'docs', 'design', 'bugfix', 'refactor', 'other'] as const;
 const kind = z.enum(KINDS).catch('other');
 const list = z.array(z.string()).default([]);
-const severity = z.enum(['blocker', 'major', 'minor']).catch('minor');
+export type Severity = 'blocker' | 'major' | 'minor';
+/** AIs also write "critical", "high" or "P1". Only words that clearly mean small count as small: a problem must never shrink by accident. */
+export function severityOf(v: unknown): Severity {
+  const s = String(v ?? '').toLowerCase();
+  if (/^(minor|low|nit\w*|trivial|info\w*|style|cosmetic|suggestion|p[34])\b/.test(s)) return 'minor';
+  return /^(block\w*|critical|severe|fatal|p0)\b/.test(s) ? 'blocker' : 'major';
+}
+const severity = z.unknown().optional().transform(severityOf);
 
 export const Route = z.object({ route: z.enum(['answer', 'solo', 'team']), reply: z.string().default(''), brief: z.string().default(''), kind, why: z.string().default('') });
 export const Proposal = z.object({
@@ -44,6 +51,10 @@ export type SignOff = z.infer<typeof SignOff>;
 export type Work = z.infer<typeof Work>;
 export type Review = z.infer<typeof Review>;
 
+/** What holds a change back. The list counts, not the word "approve" next to it. */
+export const seriousIssues = (r: Review): Review['issues'] => r.issues.filter((i) => i.severity !== 'minor');
+export const reviewProblems = (r: Review): string[] => (r.verdict === 'changes' && !r.issues.length ? ['You ask for changes but "issues" is empty. List what is wrong, or approve.'] : []);
+
 /** Rules the manager cannot talk its way around. Checked by code, sent back to the manager if broken. */
 export function planProblems(p: Plan): string[] {
   const out: string[] = [], ids = new Set(p.tasks.map((t) => t.id));
@@ -75,6 +86,10 @@ export interface Run {
   plan: Plan | null; signoffs: Partial<Record<Vendor, SignOff>>; tasks: TaskState[]; notes: string[]; turns: number;
   /** Checks that already failed before anyone touched the code. They are reported, not blamed on a task. */
   brokenBefore: string[];
+  /** Serious problems the final review still sees. Shown before you merge. */
+  open?: string[];
+  /** Someone changed the joined work to fix it. That change needs a review of its own, also after a break. */
+  jointFix?: boolean;
   /** Your branch right before and right after the merge, so /undo knows exactly what to take back. */
   merge?: { before: string; commit: string; at: string };
 }
