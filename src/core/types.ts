@@ -2,6 +2,8 @@ import type { Change } from './change.js';
 export type Vendor = 'claude' | 'gpt' | 'gemini';
 export const VENDORS: readonly Vendor[] = ['claude', 'gpt', 'gemini'];
 export const NAMES: Record<Vendor, string> = { claude: 'Claude', gpt: 'GPT', gemini: 'Gemini' };
+/** The vendors' own programs, as they are called in a terminal. */
+export const PROGRAM: Record<Vendor, string> = { claude: 'claude', gpt: 'codex', gemini: 'agy' };
 
 /** plan = look only · ask = approve everything · edits = file edits run, commands ask · auto = only risky things ask · yolo = nothing asks */
 export type Mode = 'plan' | 'ask' | 'edits' | 'auto' | 'yolo';

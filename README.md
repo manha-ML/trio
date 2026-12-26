@@ -21,9 +21,9 @@ cd path/to/your-project
 trio
 ```
 
-trio works in any git repo. To update, run `npm install -g trio-cli@latest`. To remove it, run `npm uninstall -g trio-cli`.
+trio works in any git repo. To update trio and the three AI programs, type `/update` in trio or run `trio update`. To remove trio, run `npm uninstall -g trio-cli`.
 
-`trio login` asks which account to log in to first:
+The first `trio login` (or the first start of `trio`) gets the three official programs by itself: Claude Code and Codex with npm, Antigravity CLI with Google's own installer. Programs you already have stay as they are. Together they need about 1.2 GB, once. Then trio asks which account to log in to first:
 
 ```
 Which account do you want to log in to first?
@@ -33,7 +33,7 @@ Which account do you want to log in to first?
 trio needs at least one of these to work. You can add the others later.
 ```
 
-Type a number and your browser opens on the official page. The first account cannot be skipped, because trio can do nothing without one. Then it asks about the accounts that are left. You can skip those and type `/login` in trio later. If an AI's official program is missing, trio shows the official install command and asks before running it.
+Type a number and your browser opens on the official page. The first account cannot be skipped, because trio can do nothing without one. Then it asks about the accounts that are left. You can skip those and type `/login` in trio later. If one of the programs could not be installed, trio says why, and picking its number tries again.
 
 Everyone signs in with their own three subscriptions:
 
@@ -47,7 +47,9 @@ Google stopped serving Gemini CLI on personal subscriptions on 18 June 2026. Ant
 
 The first start of a newly installed AI can take up to a minute. After that it takes seconds.
 
-Your chats and settings stay on your own computer, in the `.trio` folder in your home folder. trio has no server and no account of its own. What you type goes only to the AIs you signed in to.
+Your chats and settings stay on your own computer, in the `.trio` folder in your home folder. trio has no server and no account of its own. What you type goes only to the AIs you signed in to. Once a day trio asks npm for the newest version numbers of trio, Claude Code and Codex; only those names are sent.
+
+**New models:** trio reads the model lists live from the three programs, and a program knows a new model only when it is new itself. So when a newer version is out, trio tells you once in one line, and `/update` gets it. The new models are in `/model` right after that.
 
 trio is an independent project. It is not made or endorsed by Anthropic, OpenAI or Google. Their terms and plan limits apply to your accounts as usual.
 
@@ -70,6 +72,7 @@ Type what you want. The manager answers, gives it to one AI, or calls the whole 
 | `/finish` | commit and push finished work, also from an earlier run (`/finish 1226-ab12` picks one) |
 | `/undo` | take the team's last work back out of your branch |
 | `/logout` | sign out of one account or all of them: `/logout gpt`, `/logout all` (also `trio logout`). It uses each company's own logout, so that program is signed out on this computer too |
+| `/update` | newest Claude, GPT and Gemini programs with their new models, and newest trio (also `trio update`). `/update gpt` does one |
 | `/usage` | how much of each plan is used and when it resets (also `trio usage`) |
 | `/status` | sign-in, models, settings |
 | `/scores` | how each AI really did on past work |
@@ -182,6 +185,8 @@ A run uses about 11 turns for planning, 2 or more per task, and 2 for the final 
 - An AI is not ready: `/status`, then `/login`.
 - You do not use one of the three: `/use gemini off`. trio works with the others.
 - Just installed and not found: close the terminal and open a new one.
+- Claude says `native binary not installed`: npm 12 skipped a part of it. `trio login claude` repairs it.
+- A new model is missing: `/update`.
 - PowerShell says running scripts is disabled: use Command Prompt, or type `npm.cmd` and `trio.cmd` instead of `npm` and `trio`.
 - `npm install -g` says `EACCES` on macOS or Linux: do not use `sudo`. Install Node.js with Homebrew or nvm, then run it again.
 - The browser does not open for sign-in: the address is printed in the terminal, open it yourself.

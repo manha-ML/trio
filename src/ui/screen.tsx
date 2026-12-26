@@ -1,7 +1,9 @@
 import { render } from 'ink';
 import { History, when } from '../core/history.js';
+import { news } from '../agents/programs.js';
 import { killAll } from '../core/proc.js';
 import { NAMES, VENDORS, type TrioEvent, type Vendor } from '../core/types.js';
+import { VERSION } from '../core/version.js';
 import type { Team } from '../engine/team.js';
 import { App } from './app.js';
 import type { Ctx } from './commands.js';
@@ -14,6 +16,8 @@ export async function screen({ team, store, root, yolo, continueLast, login }: S
   team.on('event', (e: TrioEvent) => store.hear(e));
   void team.refreshAuth().then(() => {
     void team.learnModels();
+    const has = (v: Vendor): string | undefined => (team.cfg.members[v].enabled && !team.cfg.commands[v] && team.auth[v]?.installed ? team.auth[v]?.version : undefined);
+    void news({ claude: has('claude'), gpt: has('gpt'), trio: VERSION }).then((text) => { if (text) store.add({ t: 'notice', level: 'info', text }, false); }, () => undefined);
     const ready = team.available();
     if (store.quiet) return; // the start screen shows who is ready
     if (ready.length < VENDORS.filter((v) => team.cfg.members[v].enabled).length) store.add({ t: 'notice', level: ready.length ? 'warn' : 'error', text: `Ready: ${ready.map((v) => NAMES[v]).join(', ') || 'nobody'}. Use /login for the others, or /status to see why.` }, false);

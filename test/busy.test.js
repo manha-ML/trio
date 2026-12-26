@@ -28,8 +28,9 @@ for (const [name, Agent, session] of [['Gemini', GeminiAgent, 'session/new'], ['
     const t = make(Agent, 1); try { const [x, y] = await Promise.all([t.turn({ label: 'T1' }), t.a.line.get()]); assert.equal(x.text, 'hello from start 2'); assert.ok(y); assert.equal(t.starts(), 2); } finally { t.a.dispose(); }
   });
   test('Esc works while it is still starting', async () => {
-    const t = make(Agent, 9), stop = new AbortController(); t.a.line.patience = 20_000; setTimeout(() => stop.abort(), 300);
-    const from = Date.now(); try { await assert.rejects(t.turn({ signal: stop.signal }), { name: 'StoppedError' }); assert.ok(Date.now() - from < 3000); } finally { t.a.dispose(); }
+    const t = make(Agent, 9), stop = new AbortController(); t.a.line.patience = 20_000; let pressed = 0; setTimeout(() => { pressed = Date.now(); stop.abort(); }, 300);
+    // From the key to the stop. How long a busy computer needs to start a program is not the question here.
+    try { await assert.rejects(t.turn({ signal: stop.signal }), { name: 'StoppedError' }); assert.ok(pressed && Date.now() - pressed < 1000, `${Date.now() - pressed} ms`); } finally { t.a.dispose(); }
   });
   test('a program that stops answering later is replaced as well', async () => {
     const t = make(Agent, 0, session), rpc = await t.a.line.get(), call = rpc.call.bind(rpc); rpc.call = (m, p) => call(m, p, 700);

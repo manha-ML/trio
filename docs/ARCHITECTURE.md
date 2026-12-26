@@ -4,13 +4,15 @@
 
 ## 1. Drive the vendors' own programs, never their tokens
 
-trio starts the unmodified `claude`, `codex` and `agy` you installed and signed in to. It does not read, copy or store a login.
+trio starts the unmodified `claude`, `codex` and `agy` you signed in to. It does not read, copy or store a login.
+
+The first login gets the missing programs from their vendors (`src/agents/programs.ts`), without a question, because nobody can log in without them. They are not npm dependencies of trio, for three reasons: Google's program is not on npm; a copy inside trio would grow old and miss new models; and npm 12 and later skip the install step of a dependency, which leaves Claude without its program. If the folder for everyone's programs belongs to the administrator, they go to `~/.trio/programs`. `/update` fetches what came through npm with npm again, because Claude's own update command leaves an empty shell behind with npm 12; the others run their own update command. It never runs by itself: a program that is in use cannot be replaced on Windows, and a new version in the middle of a job could break it.
 
 Why: it is the only route that works with a subscription on all three. Taking a subscription token into your own client is forbidden by Anthropic and Google. It also means each vendor's tools, sandbox and updates come for free.
 
 API keys such as `ANTHROPIC_API_KEY` are removed from every child process, because a stray one silently switches from your plan to paid billing.
 
-**trio is a program people run on their own computer, not a service.** Each person installs the vendors' programs, signs in to them with their own accounts, and uses their own plans. The login menu only starts the vendor's own login command, and the sign-in finishes on the vendor's page. No request passes through anyone else's account or server.
+**trio is a program people run on their own computer, not a service.** trio gets the vendors' programs from the vendors onto each person's computer, and each person signs in to them with their own accounts and uses their own plans. The login menu only starts the vendor's own login command, and the sign-in finishes on the vendor's page. No request passes through anyone else's account or server.
 
 If you want to build a product or a hosted service on trio, read the vendors' terms first. Anthropic does not let third-party developers offer Claude.ai login in their own applications, or route requests through plan credentials on behalf of their users.
 

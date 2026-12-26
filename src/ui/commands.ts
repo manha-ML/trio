@@ -10,6 +10,7 @@ import { blame, type Team } from '../engine/team.js';
 import { applyTheme } from './background.js';
 import { signedIn, signOut } from './signin.js';
 import { inWords, type Store } from './store.js';
+import { REAL, updateAll } from './update.js';
 import { allUsage, resets } from './usage.js';
 
 export interface Ctx {
@@ -117,6 +118,10 @@ export const COMMANDS: Command[] = [
     const p = c.team.project;
     c.say(`${lines.join('\n')}\n\nManager: ${c.team.seat(c.team.cfg.manager)}\nAdvisor: ${c.team.cfg.advisor ? c.team.seat(c.team.cfg.advisor) : 'off'}\nPlan limits: /usage\nMode: ${c.team.gate.mode}, council: ${c.team.cfg.council}\nPrepare: ${p.setup ?? 'nothing'}\nChecks: ${p.checks.join(', ') || 'none'}\nSaved chats: ${c.chats.list().length} (/history)${c.team.gate.rules.length ? `\nRuns without asking: ${c.team.gate.rules.map(ruleText).join(', ')} (/allow)` : ''}`); } },
   { name: 'version', help: 'versions of trio and the three AI programs', live: true, run: async (c) => c.say((await versions(c.team.cfg, Object.fromEntries(VENDORS.map((v) => [v, c.team.auth[v]?.version])))).map((l) => `- ${l.replace(/\s+/, ' ')}`).join('\n')) },
+  { name: 'update', args: '[ai]', help: 'get the newest Claude, GPT and Gemini programs with their new models, and the newest trio', fill: ais, run: async (c, a) => {
+    const v = vendorOf(a.trim()); if (a.trim() && !v) { c.note('info', 'Example: /update gpt, or /update for everything'); return; }
+    // Nobody may start working with a program that is just being replaced.
+    await c.team.start(async () => { c.note('info', `Looking for the newest version of ${v ? NAMES[v] : 'everything'}. This can take a few minutes...`); await updateAll(c.team, { ...REAL, say: c.note }, v); }); void c.team.learnModels(); } },
   { name: 'scores', help: 'how each AI really did on past tasks', live: true, run: (c) => { const r = c.team.scores.rows(); c.say(r.length ? r.map((x) => `- **${NAMES[x.vendor]}** ${x.kind}: ${x.r.firstPass} of ${x.r.tasks} accepted first time, ${x.r.rework} rework rounds, ${x.r.failed} not accepted`).join('\n') : 'No finished tasks yet. Everyone starts equal.'); } },
   { name: 'login', args: '[ai]', help: 'pick an account to log in to, or name one', fill: ais, run: (c, a) => { if (c.team.busy) { c.note('warn', '/stop first, then sign in.'); return; } const v = vendorOf(a.trim()); c.leave({ why: 'login', ...(v ? { vendor: v } : {}) }); } },
   { name: 'logout', args: '[ai|all]', help: 'sign out of one account, or of all of them', fill: (b) => (b.length ? [] : [...VENDORS, 'all']), run: async (c, a) => {

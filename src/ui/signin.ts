@@ -1,6 +1,7 @@
 import { LOGIN } from '../agents/login.js';
+import { byHand, type Problems } from '../agents/programs.js';
 import { saveConfig } from '../core/config.js';
-import { NAMES, VENDORS, type Vendor } from '../core/types.js';
+import { NAMES, PROGRAM, VENDORS, type Vendor } from '../core/types.js';
 import type { Team } from '../engine/team.js';
 import { AI, paint } from './theme.js';
 
@@ -9,7 +10,8 @@ export interface SignInIo {
   /** The typed answer in small letters, or null when nobody can type any more. */
   ask: (q: string) => Promise<string | null>;
   say: (text: string) => void;
-  install: (v: Vendor) => Promise<unknown>;
+  /** Gets these programs, and says what went wrong with those that failed. */
+  install: (list: Vendor[]) => Promise<Problems>;
   login: (v: Vendor, cmd: string) => Promise<unknown>;
 }
 
@@ -34,9 +36,23 @@ export async function signIn(team: Team, io: SignInIo, only?: Vendor): Promise<b
   return any;
 }
 
+/** Gets the official programs that are not on this computer yet. Without a question: you came to log in, and that needs them. */
+async function get(team: Team, io: SignInIo, list: Vendor[]): Promise<void> {
+  const names = list.map(name), many = list.length > 1;
+  io.say(`\nGetting the official program${many ? 's' : ''} of ${many ? `${names.slice(0, -1).join(', ')} and ` : ''}${names.at(-1)}. Only needed once. It can take a few minutes...`);
+  const bad = await io.install(list);
+  io.say('Checking. The first start can take up to a minute...');
+  await Promise.all(list.map((v) => team.refreshAuth(v)));
+  for (const v of list) if (!team.auth[v]?.installed) io.say(`${name(v)} could not be installed${bad[v] ? `: ${bad[v]}` : ''}\nPick it again to try again, or do it yourself: ${byHand(v)}`);
+}
+/** Missing, and something trio can get. A command of your own is yours to install. */
+const missing = (team: Team, v: Vendor): boolean => !team.auth[v]?.installed && !team.cfg.commands[v];
+
 async function menu(team: Team, io: SignInIo): Promise<void> {
   io.say('\nChecking your accounts...');
   await team.refreshAuth();
+  const need = VENDORS.filter((v) => team.cfg.members[v].enabled && missing(team, v));
+  if (need.length) await get(team, io, need);
   const first = !team.cfg.onboarded, must = (): boolean => first && !VENDORS.some((v) => ready(team, v));
   // While one is still needed, those you switched off are offered too, so there is always a way to go on.
   const left = (): Vendor[] => VENDORS.filter((v) => (must() || team.cfg.members[v].enabled) && !ready(team, v));
@@ -60,14 +76,9 @@ async function menu(team: Team, io: SignInIo): Promise<void> {
 
 async function one(team: Team, io: SignInIo, v: Vendor): Promise<void> {
   if (!team.auth[v]?.installed) {
-    io.say(`\n${NAMES[v]} is not installed. The official install command is:\n  ${LOGIN[v].install}`);
-    const x = await io.ask('Run it now? [Y/n, or "off" if you do not use this AI] ');
-    if (x === 'off') { team.cfg.members[v].enabled = false; io.say(`${NAMES[v]} is switched off. "/use ${v} on" brings it back.`); return; }
-    if (no(x)) return;
-    await io.install(v);
-    io.say('Checking. The first start can take up to a minute...');
-    await team.refreshAuth(v);
-    if (!team.auth[v]?.installed) { io.say(`Still not found. Close this terminal, open a new one and run: trio login ${v}`); return; }
+    if (!missing(team, v)) { io.say(`${NAMES[v]} was not found. Your settings start it with: ${team.cfg.commands[v]!.join(' ')}`); return; }
+    await get(team, io, [v]);
+    if (!team.auth[v]?.installed) return;
     if (ready(team, v)) { io.say(readyText(team, v)); return; }
   } else if (team.auth[v]?.noAnswer) {
     // Nobody knows yet if you are signed in. Look again before sending you to the browser for nothing.
@@ -79,7 +90,7 @@ async function one(team: Team, io: SignInIo, v: Vendor): Promise<void> {
   if (before) io.say(before);
   io.say(`\nOpening your browser to sign in to ${name(v)}. If it does not open, use the address shown below.`);
   team.resetAgent(v);
-  await io.login(v, (team.cfg.commands[v] ?? [{ claude: 'claude', gpt: 'codex', gemini: 'agy' }[v]])[0]!);
+  await io.login(v, (team.cfg.commands[v] ?? [PROGRAM[v]])[0]!);
   await team.refreshAuth(v);
   io.say(ready(team, v) ? readyText(team, v) : `${NAMES[v]} is not ready: ${team.auth[v]?.problem ?? 'sign-in was not finished'}. You can try again.`);
 }
@@ -91,7 +102,7 @@ export const signedIn = (team: Team): Vendor[] => VENDORS.filter((v) => team.aut
 export async function signOut(team: Team, v: Vendor, logout: LogOut): Promise<{ ok: boolean; text: string }> {
   if (!team.auth[v]?.installed) return { ok: true, text: `${NAMES[v]} is not installed, so there is nothing to sign out.` };
   if (!team.auth[v]?.signedIn && !team.auth[v]?.noAnswer) return { ok: true, text: `${NAMES[v]} is already signed out.` };
-  const program = { claude: 'claude', gpt: 'codex', gemini: 'agy' }[v];
+  const program = PROGRAM[v];
   team.resetAgent(v);
   const said = await logout(v, team.cfg.commands[v] ?? [program]);
   await team.refreshAuth(v);

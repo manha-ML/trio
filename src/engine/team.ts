@@ -16,7 +16,7 @@ import { lock } from '../core/lock.js';
 import { run as exec, which } from '../core/proc.js';
 import { keyless, redact } from '../core/redact.js';
 import { Scores } from '../core/scores.js';
-import { NAMES, VENDORS, type Access, type AuthState, type Choice, type Host, type Mode, type ModelInfo, type Seat, type TrioEvent, type Vendor } from '../core/types.js';
+import { NAMES, PROGRAM, VENDORS, type Access, type AuthState, type Choice, type Host, type Mode, type ModelInfo, type Seat, type TrioEvent, type Vendor } from '../core/types.js';
 import { allocate, clash, ranked } from './allocate.js';
 import { clean } from '../core/change.js';
 import { forbidden, freshName, land, leaks, look, ORDER, type How, type Last } from './finish.js';
@@ -1025,7 +1025,7 @@ export class Team extends EventEmitter {
   /** Who, with which model and how much effort: "Claude Opus 5.6 · high". */
   seat(s: Seat): string { return [`${NAMES[s.vendor]} ${this.modelName(s.vendor, s.model)}`.trim(), s.effort].filter(Boolean).join(' · '); }
   resetAgent(v: Vendor): void { this.agents[v].dispose(); this.trouble.delete(v); this.resting.delete(v); this.lists.delete(v); }
-  installed(v: Vendor): boolean { return which((this.cfg.commands[v] ?? [{ claude: 'claude', gpt: 'codex', gemini: 'agy' }[v]])[0]!) !== null; }
+  installed(v: Vendor): boolean { return which((this.cfg.commands[v] ?? [PROGRAM[v]])[0]!) !== null; }
   dispose(): void { this.stop(); for (const v of VENDORS) this.agents[v].dispose(); }
 }
 

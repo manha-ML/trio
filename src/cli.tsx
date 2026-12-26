@@ -2,7 +2,8 @@
 import { realpathSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
-import { install, login, logout } from './agents/login.js';
+import { login, logout } from './agents/login.js';
+import { install, type Problems } from './agents/programs.js';
 import { loadConfig } from './core/config.js';
 import { Git } from './core/git.js';
 import { History, describe, transcript, when } from './core/history.js';
@@ -14,6 +15,8 @@ import { plain as words, recolour } from './ui/ansi.js';
 import { findTheme } from './ui/background.js';
 import { logOutMenu, signIn } from './ui/signin.js';
 import { Store } from './ui/store.js';
+import { took } from './ui/theme.js';
+import { REAL, updateAll } from './ui/update.js';
 import { allUsage } from './ui/usage.js';
 
 const HELP = `trio: Claude, GPT and Gemini as one coding team, on your own subscriptions
@@ -21,6 +24,7 @@ const HELP = `trio: Claude, GPT and Gemini as one coding team, on your own subsc
   trio                      open in this folder
   trio login [ai]           pick an account to log in to, or name one (claude, gpt, gemini)
   trio logout [ai | all]    sign out of one account, or of all of them
+  trio update [ai]          newest Claude, GPT and Gemini programs with their new models, and newest trio
   trio usage [ai]           how much of each plan is used
   trio -c                   open and continue the last chat
   trio history [n | words]  list saved chats, print one, or search them
@@ -47,7 +51,15 @@ async function ask(q: string): Promise<string | null> {
   }
 }
 
-const wizard = (team: Team, only?: Vendor): Promise<boolean> => signIn(team, { ask, say: (t) => console.log(t), install, login }, only);
+/** Shows that something slow is still going on, and lets Ctrl+C stop it with everything it started. */
+async function waiting<T>(work: () => Promise<T>): Promise<T> {
+  const since = Date.now(), stop = (): void => { killAll(); process.exit(130); }, tty = process.stdout.isTTY;
+  const clock = tty ? setInterval(() => process.stdout.write(`\r  ${took(Date.now() - since)} `), 1000) : undefined;
+  process.once('SIGINT', stop);
+  try { return await work(); } finally { process.off('SIGINT', stop); clearInterval(clock); if (tty) process.stdout.write('\r\x1b[K'); }
+}
+const get = (list: Vendor[]): Promise<Problems> => waiting(() => install(list));
+const wizard = (team: Team, only?: Vendor): Promise<boolean> => signIn(team, { ask, say: (t) => console.log(t), install: get, login }, only);
 
 /** No screen: for scripts, and for a quick check that everything works. */
 class PlainHost implements Host {
@@ -115,6 +127,13 @@ async function main(): Promise<number> {
   const store = new Store();
   const team = new Team(cfg, root, store, mode);
   if (cmd === 'login') { const v = VENDORS.find((x) => x === rest[0]); if (rest[0] && !v) { console.error('Choose claude, gpt or gemini.'); return 2; } await findTheme(cfg.theme); const ok = await wizard(team, v); team.dispose(); return ok ? 0 : 1; }
+  if (cmd === 'update') {
+    const v = VENDORS.find((x) => x === rest[0]); if (rest[0] && !v) { console.error('Choose claude, gpt or gemini, or none of them for everything.'); return 2; }
+    console.log('Looking for the newest versions. This can take a few minutes...');
+    await team.refreshAuth(v);
+    const ok = await waiting(() => updateAll(team, { ...REAL, say: (_, t) => console.log(`${process.stdout.isTTY ? '\r\x1b[K' : ''}${t}`) }, v));
+    team.dispose(); return ok ? 0 : 1;
+  }
   if (cmd === 'logout' || cmd === 'usage') {
     const v = VENDORS.find((x) => x === rest[0]), all = cmd === 'logout' && rest[0] === 'all';
     if (rest[0] && !v && !all) { console.error(`Choose claude, gpt${cmd === 'logout' ? ', gemini or all' : ' or gemini'}.`); return 2; }

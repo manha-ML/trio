@@ -4,8 +4,11 @@ import { accessSync, constants, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, isAbsolute, join } from 'node:path';
 import { spawn } from 'cross-spawn';
+import { HOME } from './config.js';
 
 export const WIN = process.platform === 'win32';
+/** The vendors' programs go here when the folder for everyone's programs belongs to the administrator. */
+export const OWN = join(HOME, 'programs');
 
 /**
  * Subscription only. If one of these is set, the vendor CLI can silently switch from your plan to paid
@@ -18,7 +21,7 @@ export function cleanEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv 
   for (const [k, v] of Object.entries(process.env)) if (!BILLING_VARS.test(k)) env[k] = v;
   // Vendor installers use these folders; a terminal opened before the install does not have them on PATH yet.
   const pathKey = Object.keys(env).find((k) => k.toLowerCase() === 'path') ?? 'PATH';
-  const extraDirs = [join(homedir(), '.local', 'bin'), ...(WIN ? [join(process.env.LOCALAPPDATA ?? join(homedir(), 'AppData', 'Local'), 'agy', 'bin')] : ['/opt/homebrew/bin', '/usr/local/bin'])];
+  const extraDirs = [join(homedir(), '.local', 'bin'), ...(WIN ? [join(process.env.LOCALAPPDATA ?? join(homedir(), 'AppData', 'Local'), 'agy', 'bin')] : ['/opt/homebrew/bin', '/usr/local/bin']), WIN ? OWN : join(OWN, 'bin')];
   const have = (env[pathKey] ?? '').split(delimiter);
   env[pathKey] = [...have, ...extraDirs.filter((d) => !have.includes(d))].join(delimiter);
   return { ...env, ...extra };
@@ -84,13 +87,19 @@ export function start(cmd: string, args: string[], o: { cwd: string; env?: Recor
 
 /** The exit code when a program was stopped because it took too long. */
 export const TOO_LATE = 124;
+/** The exit code when a file is there but is no program, such as the empty shell a half-done install leaves. */
+const NO_PROGRAM = 126;
 export interface RunResult { code: number; out: string; err: string }
 
 export function run(cmd: string, args: string[], o: { cwd: string; ms?: number; input?: string; signal?: AbortSignal; shell?: boolean; env?: Record<string, string> }): Promise<RunResult> {
   return new Promise((resolve) => {
-    const p = o.shell
-      ? (nodeSpawn(cmd, { cwd: o.cwd, env: cleanEnv(o.env), shell: true, windowsHide: true, detached: !WIN }) as ChildProcessWithoutNullStreams)
-      : start(cmd, args, { cwd: o.cwd, ...(o.env ? { env: o.env } : {}) });
+    let p: ChildProcessWithoutNullStreams;
+    // Node throws here, and does not report it as an "error" event, when the file is no program at all.
+    try {
+      p = o.shell
+        ? (nodeSpawn(cmd, { cwd: o.cwd, env: cleanEnv(o.env), shell: true, windowsHide: true, detached: !WIN }) as ChildProcessWithoutNullStreams)
+        : start(cmd, args, { cwd: o.cwd, ...(o.env ? { env: o.env } : {}) });
+    } catch (e) { resolve({ code: NO_PROGRAM, out: '', err: (e as Error).message }); return; }
     live.add(p);
     let out = '', err = '', done = false;
     const cap = 4_000_000;
@@ -107,12 +116,12 @@ export function run(cmd: string, args: string[], o: { cwd: string; ms?: number; 
   });
 }
 
-/** Hand the real terminal to a vendor's own command, used for sign-in and installs. */
-export function handover(cmd: string, args: string[], shell = false): Promise<number> {
+/** Hand the real terminal to a vendor's own command, used for sign-in. */
+export function handover(cmd: string, args: string[]): Promise<number> {
   return new Promise((resolve) => {
-    // Run from the home folder: these are installers and sign-ins, and the open project has no say in them.
-    const o = { stdio: 'inherit' as const, cwd: homedir(), env: strictEnv() };
-    const p = shell ? nodeSpawn(cmd, { ...o, shell: true }) : spawn(program(cmd), args, o);
+    // Run from the home folder: the open project has no say in a sign-in.
+    let p: ReturnType<typeof spawn>;
+    try { p = spawn(program(cmd), args, { stdio: 'inherit', cwd: homedir(), env: strictEnv() }); } catch { resolve(NO_PROGRAM); return; }
     p.on('error', () => resolve(127));
     p.on('close', (c) => resolve(c ?? 1));
   });

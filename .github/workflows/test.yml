@@ -20,3 +20,67 @@ jobs:
       - run: npm install -g "./$(npm pack --silent | tail -1)"
         shell: bash
       - run: trio --version
+  # A new computer: none of the three programs is there, and trio has to get them itself. Nobody logs in here.
+  new-computer:
+    strategy: { fail-fast: false, matrix: { include: [{ os: macos-latest, npm: 12 }, { os: windows-latest, npm: 12 }, { os: ubuntu-latest, npm: own }] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults: { run: { shell: bash } }
+    env: { PARTS: "--allow-scripts=@anthropic-ai/claude-code" }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci && npm pack --silent
+      - if: matrix.npm != 'own'
+        run: npm install -g npm@${{ matrix.npm }}
+      # On Linux as after "sudo npm install -g": the folder for everyone's programs belongs to the administrator.
+      - if: runner.os == 'Linux'
+        run: |
+          sudo mkdir -p /opt/all && npm config set prefix /opt/all && echo /opt/all/bin >> "$GITHUB_PATH"
+          sudo env "PATH=$PATH" "HOME=$HOME" npm install -g --prefix /opt/all "./$(ls trio-cli-*.tgz)"
+      - if: runner.os != 'Linux'
+        run: npm install -g "./$(ls trio-cli-*.tgz)"
+      - name: none of the three is there
+        run: |
+          npm --version
+          trio version | tee v.txt
+          test "$(grep -c 'not installed' v.txt)" = 3
+      - name: the first login gets all three, without a question
+        run: |
+          none() { if grep -E "$@"; then echo "This must not be there."; exit 1; fi; }
+          trio login < /dev/null | tee out.txt || true
+          grep 'Which account' out.txt
+          none 'could not be installed|not installed yet' out.txt
+          trio version | tee v.txt
+          none 'not installed|does not start|did not say' v.txt
+          trio status | tee s.txt || true
+          test "$(grep -c 'signed out' s.txt)" = 3
+          trio login < /dev/null | tee again.txt || true
+          none 'Getting the official' again.txt
+      - name: old versions are updated
+        if: runner.os != 'Linux'
+        run: |
+          none() { if grep -E "$@"; then echo "This must not be there."; exit 1; fi; }
+          npm install -g $PARTS @anthropic-ai/claude-code@2.1.354 @openai/codex@0.178.0
+          trio update | tee u.txt
+          grep 'Claude 2.1.354 → ' u.txt
+          grep 'GPT 0.178.0 → ' u.txt
+          grep -E '^Gemini .*(up to date|→)' u.txt
+          grep '^trio ' u.txt
+          trio version | tee v.txt
+          none 'not installed|does not start|2\.1\.354|0\.178\.0' v.txt
+      - name: a Claude that npm 12 left without its program is repaired
+        if: matrix.npm == 12
+        run: |
+          none() { if grep -E "$@"; then echo "This must not be there."; exit 1; fi; }
+          npm uninstall -g @anthropic-ai/claude-code
+          npm install -g @anthropic-ai/claude-code
+          trio version | tee v.txt
+          grep 'does not start' v.txt
+          # The menu, not "trio login claude": that would wait for somebody to log in.
+          trio login < /dev/null | tee out.txt || true
+          grep 'Getting the official program of Claude' out.txt
+          trio version | tee v.txt
+          none 'does not start|not installed' v.txt

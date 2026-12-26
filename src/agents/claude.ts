@@ -134,7 +134,11 @@ export class ClaudeAgent extends Agent {
     const [v, r] = await Promise.all([this.version(), run(this.command[0]!, ['auth', 'status'], { cwd: tmpdir(), ms: 60_000, env: this.env })]);
     if (r.code === TOO_LATE) return { installed: true, signedIn: false, subscription: false, version: v, noAnswer: true };
     let s: { loggedIn?: boolean; authMethod?: string; subscriptionType?: string } = {};
-    try { s = JSON.parse(r.out) as typeof s; } catch { return { installed: true, signedIn: false, subscription: false, version: v, problem: short(r.err || r.out) }; }
+    try { s = JSON.parse(r.out) as typeof s; } catch {
+      // npm 12 and later can leave an empty shell without the program. It cannot even say its version, so it counts as missing and is fetched again.
+      const t = await run(this.command[0]!, ['--version'], { cwd: tmpdir(), ms: 60_000 });
+      return { installed: t.code === 0 || t.code === TOO_LATE, signedIn: false, subscription: false, version: v, problem: short(r.err || r.out) };
+    }
     const sub = s.loggedIn === true && /claude\.?ai|oauth/i.test(s.authMethod ?? '');
     return { installed: true, signedIn: s.loggedIn === true, subscription: sub, version: v, ...(s.subscriptionType ? { plan: s.subscriptionType } : {}), ...(s.loggedIn && !sub ? { problem: `signed in with ${s.authMethod}, which bills per use` } : {}) };
   }

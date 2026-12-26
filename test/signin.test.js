@@ -22,7 +22,7 @@ function make(state, answers, o = {}) {
   const io = {
     say: (t) => said.push(t),
     ask: async (q) => { asked.push(q); assert.ok(answers.length, `asked too often: ${q}`); return answers.shift(); },
-    install: async (v) => { installed.push(v); auth[v] = o.install?.(v) ?? OUT; },
+    install: async (list) => { installed.push(list.join()); const bad = {}; for (const v of list) { const x = o.install?.(v) ?? OUT; if (typeof x === 'string') bad[v] = x; else auth[v] = x; } return bad; },
     login: async (v) => { opened.push(v); auth[v] = o.login ? o.login(v, opened.length) : IN; },
   };
   return { team, io, opened, installed, asked, answers, text: () => said.join('\n'), menus: () => said.filter((x) => x.includes('Which account')) };
@@ -56,17 +56,22 @@ test('a wrong key asks again, a failed login stays in the menu, and a closed key
   await signIn(gone.team, gone.io);
   assert.deepEqual(gone.opened, []); assert.equal(gone.asked.length, 1);
 });
-test('a missing program is installed only after a yes, and "off" takes it out of the menu', async () => {
-  const none = { installed: false, signedIn: false, subscription: false };
-  const yes = make({ claude: IN, gpt: IN, gemini: none }, ['1', '']);
-  await signIn(yes.team, yes.io);
-  assert.deepEqual(yes.installed, ['gemini']); assert.deepEqual(yes.opened, ['gemini']); assert.match(yes.menus()[0], /Gemini .*not installed yet/);
-  const no = make({ claude: IN, gpt: IN, gemini: none }, ['1', 'n', '2']);
-  await signIn(no.team, no.io);
-  assert.deepEqual(no.installed, []); assert.deepEqual(no.opened, []);
-  const off = make({ claude: IN, gpt: IN, gemini: none }, ['1', 'off']);
-  await signIn(off.team, off.io);
-  assert.deepEqual(off.installed, []); assert.equal(saved().members.gemini.enabled, false);
+const NONE = { installed: false, signedIn: false, subscription: false };
+test('missing programs are fetched together, without a question, before the menu; then a number only opens the login', async () => {
+  const t = make({ claude: NONE, gpt: NONE, gemini: NONE }, ['1', '3']);
+  assert.equal(await signIn(t.team, t.io), true);
+  assert.deepEqual(t.installed, ['claude,gpt,gemini'], 'all in one go'); assert.deepEqual(t.opened, ['claude']); assert.ok(t.asked.every((q) => /^Type a number/.test(q)), t.asked.join());
+  assert.ok(t.text().indexOf('Getting the official programs of Claude, GPT and Gemini') < t.text().indexOf('Which account')); assert.doesNotMatch(t.text(), /not installed yet|npm install/);
+  const some = make({ claude: IN, gpt: NONE, gemini: NONE }, ['2']); some.team.cfg.members.gemini.enabled = false;
+  await signIn(some.team, some.io); assert.deepEqual(some.installed, ['gpt'], 'nothing for an AI you switched off'); assert.match(some.text(), /official program of GPT/);
+  const named = make({ claude: NONE, gpt: NONE, gemini: NONE }, []); await signIn(named.team, named.io, 'gemini'); assert.deepEqual(named.installed, ['gemini'], 'only the one you named'); assert.deepEqual(named.opened, ['gemini']);
+  const own = make({ claude: IN, gpt: IN, gemini: NONE }, ['1', '2']); own.team.cfg.commands = { gemini: ['/my/agy', 'acp'] };
+  await signIn(own.team, own.io); assert.deepEqual(own.installed, [], 'a command of your own is yours'); assert.match(own.text(), /Your settings start it with: \/my\/agy acp/);
+});
+test('a program that cannot be fetched does not stop the others, and picking it tries again', async () => {
+  let n = 0; const t = make({ claude: NONE, gpt: NONE, gemini: NONE }, ['2', '2', '3'], { install: (v) => (v === 'gpt' && ++n < 3 ? 'no space left' : OUT) });
+  await signIn(t.team, t.io);
+  assert.deepEqual(t.installed, ['claude,gpt,gemini', 'gpt', 'gpt']); assert.deepEqual(t.opened, ['gpt'], 'no login without the program'); assert.match(t.text(), /GPT could not be installed: no space left\nPick it again to try again, or do it yourself: npm install -g @openai\/codex/); assert.match(t.menus()[0], /GPT .*not installed yet/); assert.equal(n, 3);
 });
 test('naming one account logs in to that one only, and asks before replacing a login', async () => {
   const t = make({ claude: OUT, gpt: OUT, gemini: OUT }, []);
