@@ -90,7 +90,7 @@ test('only theme colours reach the screen: chat, lists, questions, changes, a te
     void store.approve({ vendor: 'gpt', label: 'chat', kind: 'command', title: 'x', command: 'git push \x1b[8mhidden' }, { risky: 'sends your work to a server', canRemember: false }); await term.see(/▲ Careful/); at('a risky command'); assert.match(term.text(), /git push \\x1b\[8mhidden/, 'nothing can hide in what you allow'); await wait(700); await term.key('y'); await wait(100);
     void store.choose('Which model?', Array.from({ length: 14 }, (_, i) => ({ key: String(i + 1), label: `Model ${i}` }))); await term.see(/Type to search/); await wait(700); await term.key('1', '3'); at('a search'); await term.key('\r'); await wait(100);
     void team.start(() => team.team('Build a shop')); await term.see(/Build this\?/, 20000); at('the plan'); await wait(700); await term.key('\r');
-    for (let i = 0; i < 20 && !/of 3 tasks/.test(term.text()); i++) { await wait(700); at('the build'); if (/Correct\?|not committed/.test(term.text())) await term.key('\r'); }
+    for (let i = 0; i < 20 && !/of 3 tasks/.test(term.text()); i++) { await wait(700); at('the build'); if (/Correct\?/.test(term.text())) await term.key('\r'); }
     await term.see(/of 3 tasks/); at('the build'); go(); team.stop(); store.cancelAll(); term.close(); await wait(100);
   }
   mode('dark', 24);

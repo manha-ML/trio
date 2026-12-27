@@ -14,6 +14,8 @@ export interface Config {
   parallel: number;
   reviewRounds: number;
   turnMinutes: number;
+  /** TRIO thinks along, on the plan of your advisor or manager. Off saves that quota; everything else works the same. */
+  trio: boolean;
   /** Colours for a dark or a light terminal. auto asks the terminal. */
   theme: 'auto' | 'dark' | 'light';
   /** Override if a CLI is not on PATH, e.g. { "gemini": ["C:\\tools\\agy.exe", "acp"] } */
@@ -35,6 +37,7 @@ export const DEFAULTS: Config = {
   parallel: 3,
   reviewRounds: 2,
   turnMinutes: 45,
+  trio: true,
   theme: 'auto',
   commands: {},
   onboarded: false,

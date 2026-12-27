@@ -15,6 +15,8 @@ export interface TurnOpts {
   /** Continue an earlier conversation with this AI. */
   session?: string | undefined;
   signal?: AbortSignal | undefined;
+  /** The name of this conversation, as soon as it is known, so it can go on after an interruption. */
+  onSession?: (id: string) => void;
   onText?: (chunk: string) => void;
   onMessage?: (text: string) => void;
   /** How many tokens it wrote in this turn so far, as its own program counts them. */

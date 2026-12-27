@@ -1,5 +1,5 @@
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { HOME } from './config.js';
 import { run } from './proc.js';
 import { secretFile } from './risk.js';
@@ -19,6 +19,9 @@ export const noLogin = (npmrc: string): boolean => !/auth|password|token/i.test(
  */
 const NO_HOOKS = ['-c', `core.hooksPath=${join(HOME, 'no-hooks').replace(/\\/g, '/')}`];
 
+/** Your files as they were when the work started: a commit that only trio knows, on top of "from", your last own commit. Null when the project had none. */
+export interface Own { base: string; from: string | null }
+
 export class Git {
   constructor(public readonly root: string) {}
   /** Told which new files were kept out of a commit. */
@@ -34,13 +37,13 @@ export class Git {
     return g;
   }
 
-  async try(args: string[], cwd = this.root, yourHooks = false): Promise<{ ok: boolean; out: string; err: string }> {
+  async try(args: string[], cwd = this.root, yourHooks = false, env?: Record<string, string>): Promise<{ ok: boolean; out: string; err: string }> {
     const plain = args[0] === 'diff' ? ['diff', '--no-ext-diff', '--no-textconv', ...args.slice(1)] : args;
-    const r = await run('git', ['-c', 'core.longpaths=true', '-c', 'core.quotepath=off', '-c', 'core.fsmonitor=false', ...(yourHooks ? [] : NO_HOOKS), ...plain], { cwd, ms: 180_000 });
+    const r = await run('git', ['-c', 'core.longpaths=true', '-c', 'core.quotepath=off', '-c', 'core.fsmonitor=false', ...(yourHooks ? [] : NO_HOOKS), ...plain], { cwd, ms: 180_000, ...(env ? { env } : {}) });
     return { ok: r.code === 0, out: r.out, err: r.err.trim() };
   }
-  async must(args: string[], cwd = this.root): Promise<string> {
-    const r = await this.try(args, cwd);
+  async must(args: string[], cwd = this.root, env?: Record<string, string>): Promise<string> {
+    const r = await this.try(args, cwd, false, env);
     if (!r.ok) throw new Error(`git ${args.slice(0, 3).join(' ')} failed: ${r.err || r.out.trim()}`);
     return r.out.trim();
   }
@@ -48,6 +51,61 @@ export class Git {
   async head(cwd = this.root): Promise<string | null> { const r = await this.try(['rev-parse', '--verify', 'HEAD'], cwd); return r.ok ? r.out.trim() : null; }
   async branch(): Promise<string> { return (await this.try(['branch', '--show-current'])).out.trim() || '(detached)'; }
   async dirty(cwd = this.root): Promise<string[]> { return (await this.must(['status', '--porcelain'], cwd)).split('\n').filter(Boolean); }
+
+  /** Puts every file on git's list, except logins and keys, and returns those. "env" can name another list than the project's own. */
+  private async gather(cwd: string, which: string, secret: (file: string) => boolean, env?: Record<string, string>): Promise<string[]> {
+    await this.must(['add', '-A', '--', '.', ':(exclude,glob)**/node_modules/**', ':(exclude,glob)**/.env', ':(exclude,glob)**/.env.local'], cwd, env);
+    const left = (await this.must(['diff', '--cached', '--name-only', '--no-renames', `--diff-filter=${which}`, '-z'], cwd, env)).split('\0').filter((f) => f && secret(f) && !harmless(join(cwd, f)));
+    if (left.length) await this.must(['reset', '-q', '--', ...left.map((f) => `:(top,literal)${f}`)], cwd, env);
+    return left;
+  }
+  /**
+   * Your files as they are now, open changes too, as a commit that only trio knows. Your branch, your files and what you
+   * staged stay as they are: this works on a list of its own. When everything is committed already, it is your last commit.
+   * "secret" files are left out, and one you had committed before stays as it was in that commit.
+   */
+  async snapshot(id: string, secret: (file: string) => boolean): Promise<Own & { files: string[]; left: string[] }> {
+    const from = await this.head(), list = join(HOME, 'tmp', `list-${id}`), yours = await this.list(), env = { GIT_INDEX_FILE: list };
+    mkdirSync(dirname(list), { recursive: true });
+    try {
+      if (existsSync(yours)) cpSync(yours, list);
+      const left = await this.gather(this.root, 'd', secret, env), files = (await this.must(['diff', '--cached', '--name-only', '--no-renames', '-z'], this.root, env)).split('\0').filter(Boolean);
+      if (from && !files.length) return { base: from, from, files, left };
+      const base = await this.commitTree(await this.must(['write-tree'], this.root, env), from, from ? 'Work in progress before trio' : 'First commit');
+      await this.must(['update-ref', `refs/trio/${id}/start`, base]);
+      return { base, from, files, left };
+    } finally { for (const f of [list, `${list}.lock`]) rmSync(f, { force: true }); }
+  }
+  /** Where git keeps the list of this folder's files, which is what you staged. */
+  private async list(): Promise<string> { return resolve(this.root, await this.must(['rev-parse', '--git-path', 'index'])); }
+  /**
+   * Brings your files as they were at the start into your branch, as a commit of their own, so that the finished work fits on top.
+   * Only the branch and git's list change, never a file. Returns how to take that back, or null when there is nothing to bring in.
+   */
+  async adopt(branch: string, own: Own | null): Promise<(() => Promise<void>) | null> {
+    const ref = `refs/heads/${branch}`, at = own && await this.hash(ref);
+    if (!own || at !== own.from) return null;
+    if (at) {
+      // You put those changes away in the meantime. Then the work goes on top of your last commit, like any other.
+      const [mine, open] = await Promise.all([this.try(['diff', '--name-only', '--no-renames', '-z', at, own.base]), this.try(['status', '--porcelain', '-z', '-uall', '--no-renames'])]), files = new Set(mine.out.split('\0').filter(Boolean));
+      if (mine.ok && open.ok && !open.out.split('\0').some((l) => files.has(l.slice(3)))) return null;
+    }
+    const list = await this.list(), staged = existsSync(list) ? readFileSync(list) : null;
+    const back = async (): Promise<void> => { await this.must(at ? ['update-ref', ref, at, own.base] : ['update-ref', '-d', ref, own.base]); if (staged) writeFileSync(list, staged); else rmSync(list, { force: true }); };
+    await this.must(['update-ref', '-m', 'trio: your changes from before the work', ref, own.base, at ?? '0'.repeat(own.base.length)]);
+    const r = await this.try(['read-tree', '-m', '-i', own.base]);
+    if (!r.ok) { await back(); throw new Error(r.err || 'git could not read the list of files'); }
+    await this.try(['update-index', '-q', '--refresh']);
+    return back;
+  }
+  /** The other way round, for /undo: that commit is taken apart again, and your changes are open as before. No file changes. */
+  async release(branch: string, own: Own, home: string): Promise<boolean> {
+    const ref = `refs/heads/${branch}`;
+    if (!(await this.try(own.from ? ['update-ref', '-m', 'trio: undo', ref, own.from, own.base] : ['update-ref', '-d', ref, own.base])).ok) return false;
+    if (!(await this.try(own.from ? ['read-tree', '-m', '-i', own.from] : ['read-tree', '--empty'])).ok) { await this.try(['update-ref', ref, own.base]); return false; }
+    if (own.from) await this.try(['update-index', '-q', '--refresh']); else if (home !== branch) await this.try(['symbolic-ref', 'HEAD', `refs/heads/${home}`]);
+    return true;
+  }
 
   /** Commit in one of trio's own branches. Skips your hooks and signing: trio runs the project checks itself. */
   async commitAll(cwd: string, message: string, branch = ''): Promise<boolean> {
@@ -57,10 +115,9 @@ export class Git {
       if ((await this.try(['merge-base', '--is-ancestor', `refs/heads/${branch}`, 'HEAD'], cwd)).ok) await this.must(['update-ref', `refs/heads/${branch}`, 'HEAD'], cwd);
       await this.must(['symbolic-ref', 'HEAD', `refs/heads/${branch}`], cwd);
     }
-    await this.must(['add', '-A', '--', '.', ':(exclude,glob)**/node_modules/**', ':(exclude,glob)**/.env', ':(exclude,glob)**/.env.local'], cwd);
     // A key file you never committed yourself must not end up in git because trio commits everything else.
-    const secret = (await this.must(['diff', '--cached', '--name-only', '--no-renames', '--diff-filter=A', '-z'], cwd)).split('\0').filter((f) => f && secretFile(f) && !forTests(f) && !harmless(join(cwd, f)));
-    if (secret.length) { await this.must(['rm', '--cached', '-q', '--', ...secret.map((f) => `:(top,literal)${f}`)], cwd); this.onLeftOut(secret); }
+    const secret = await this.gather(cwd, 'A', (f) => secretFile(f) && !forTests(f));
+    if (secret.length) this.onLeftOut(secret);
     if ((await this.try(['diff', '--cached', '--quiet'], cwd)).ok) return false;
     const id = (await this.try(['config', 'user.email'], cwd)).ok ? [] : ['-c', 'user.name=trio', '-c', 'user.email=trio@localhost'];
     await this.must([...id, '-c', 'commit.gpgsign=false', 'commit', '--no-verify', '-q', '-m', message], cwd);
@@ -120,9 +177,10 @@ export class Git {
   }
   async stat(cwd: string, base: string): Promise<string> { return (await this.try(['diff', '--no-color', '--stat', `${base}...HEAD`], cwd)).out.trimEnd(); }
 
-  async merge(cwd: string, branch: string, message: string): Promise<{ ok: boolean; conflicts: string[]; err: string }> {
+  /** "apart": the two may have no common commit, as when you made the first one yourself in the meantime. */
+  async merge(cwd: string, branch: string, message: string, apart = false): Promise<{ ok: boolean; conflicts: string[]; err: string }> {
     const id = (await this.try(['config', 'user.email'], cwd)).ok ? [] : ['-c', 'user.name=trio', '-c', 'user.email=trio@localhost'];
-    const r = await this.try([...id, 'merge', '--no-ff', '-m', message, branch], cwd, cwd === this.root);
+    const r = await this.try([...id, 'merge', '--no-ff', ...(apart ? ['--allow-unrelated-histories'] : []), '-m', message, branch], cwd, cwd === this.root);
     if (r.ok) return { ok: true, conflicts: [], err: '' };
     const conflicts = (await this.try(['diff', '--name-only', '--diff-filter=U'], cwd)).out.split('\n').filter(Boolean);
     return { ok: false, conflicts, err: r.err || r.out.trim() };
@@ -134,24 +192,38 @@ export class Git {
   async hash(name: string): Promise<string | null> { const r = await this.try(['rev-parse', '-q', '--verify', name]); return r.ok ? r.out.trim() : null; }
   async holds(newer: string, older: string): Promise<boolean> { return (await this.try(['merge-base', '--is-ancestor', older, newer])).ok; }
   /** One new commit with exactly the files of "tree" on top of "parent", in your name. Nothing is switched and no branch moves. Your setting to sign commits counts. */
-  async single(tree: string, parent: string, message: string): Promise<string> {
-    const id = (await this.try(['config', 'user.email'])).ok ? [] : ['-c', 'user.name=trio', '-c', 'user.email=trio@localhost'], sign = (await this.try(['config', '--bool', 'commit.gpgsign'])).out.trim() === 'true' ? ['-S'] : [];
-    const r = await run('git', [...id, 'commit-tree', tree, '-p', parent, ...sign, '-F', '-'], { cwd: this.root, input: `${message}\n`, ms: 180_000 }), commit = r.out.trim();
+  async single(tree: string, parent: string, message: string): Promise<string> { return this.commitTree(tree, parent, message, (await this.try(['config', '--bool', 'commit.gpgsign'])).out.trim() === 'true'); }
+  private async commitTree(tree: string, parent: string | null, message: string, sign = false): Promise<string> {
+    const id = (await this.try(['config', 'user.email'])).ok ? [] : ['-c', 'user.name=trio', '-c', 'user.email=trio@localhost'];
+    const r = await run('git', [...id, 'commit-tree', tree, ...(parent ? ['-p', parent] : []), ...(sign ? ['-S'] : []), '-F', '-'], { cwd: this.root, input: `${message}\n`, ms: 180_000 }), commit = r.out.trim();
     if (r.code !== 0 || !/^[0-9a-f]{40,64}$/.test(commit)) throw new Error(`git could not make the commit: ${r.err.trim() || r.out.trim()}`);
     return commit;
   }
   /**
    * Moves a branch of yours forward to that commit, or makes it. Only ever forward, so no commit is lost. When you are on that branch, your files follow.
    * "steps": when the branch stands exactly there, it holds only steps in between by trio, and the commit takes their place.
+   * "own": your open changes from the start go in first. When it does not work out, everything is as it was.
+   * "moved" is where your files were right before, when they followed.
    */
-  async forward(branch: string, commit: string, steps: string | null = null): Promise<{ ok: boolean; err: string }> {
-    const ref = `refs/heads/${branch}`, at = await this.hash(ref);
-    if (at === commit) return { ok: true, err: '' };
-    if (at && at !== steps && !(await this.holds(commit, at))) return { ok: false, err: `"${branch}" has other commits by now` };
-    if (await this.branch() === branch) { const r = await this.try(['merge', '--ff-only', '-q', commit], this.root, true); return { ok: r.ok, err: r.err || r.out.trim() }; }
-    if ((await this.try(['worktree', 'list', '--porcelain'])).out.split('\n').includes(`branch ${ref}`)) return { ok: false, err: `"${branch}" is open in another folder (git worktree)` };
+  async forward(branch: string, commit: string, steps: string | null = null, own: Own | null = null): Promise<{ ok: boolean; err: string; moved: string | null }> {
+    const ref = `refs/heads/${branch}`, at = await this.hash(ref), no = (err: string): { ok: boolean; err: string; moved: null } => ({ ok: !err, err, moved: null });
+    if (at === commit) return no('');
+    if (at && at !== steps && !(await this.holds(commit, at))) return no(`"${branch}" has other commits by now`);
+    const here = await this.branch(), first = here !== branch && !at && own?.from === null && !(await this.head());
+    if (here === branch || first) {
+      // Without any commit there is no branch to stay on, so your folder goes along to the new one.
+      if (first) await this.must(['symbolic-ref', 'HEAD', ref]);
+      const home = async (): Promise<void> => { if (first) await this.must(['symbolic-ref', 'HEAD', `refs/heads/${here}`]); };
+      let back: (() => Promise<void>) | null;
+      try { back = await this.adopt(branch, own); } catch (e) { await home(); return no((e as Error).message); }
+      // The commit brings your open changes from the start along, also when you had put them away. /undo then opens them again.
+      const moved = own && at === own.from ? own.base : at, r = await this.try(['merge', '--ff-only', '-q', commit], this.root, true);
+      if (r.ok) return { ok: true, err: '', moved };
+      await back?.(); await home(); return no(r.err || r.out.trim() || 'git could not move the branch');
+    }
+    if ((await this.try(['worktree', 'list', '--porcelain'])).out.split('\n').includes(`branch ${ref}`)) return no(`"${branch}" is open in another folder (git worktree)`);
     const r = await this.try(['update-ref', '-m', 'trio: finished work', ref, commit, at ?? '0'.repeat(commit.length)]);
-    return { ok: r.ok, err: r.err };
+    return no(r.ok ? '' : r.err || 'git could not move the branch');
   }
   /** The server a branch is pushed to: the one you set for it, or the only one there is, or "origin". */
   async server(branch: string): Promise<{ name: string; url: string } | null> {

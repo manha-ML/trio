@@ -33,9 +33,11 @@ test('finishing a run with an open task keeps the half-written code of that task
   const b = await t.again({ 'to this branch': 'p' }); await b.team.start(() => b.team.reopen(id)); assert.ok(t.srv.files('main').includes('src/cart.js'), b.said()); assert.equal(readFileSync(join(copy, 'half.js'), 'utf8'), 'half'); assert.match(b.said(), /kept: the unfinished code of T3 in /);
   assert.ok(!t.srv.files('main').includes('half.js')); assert.ok(!existsSync(join(HOME, 'wt', id, 'main')), 'what is finished is still cleaned up');
 });
-test('/merge refuses key files like the last question does', async () => {
+test('/merge warns about key files like the last question does, and does it when you say yes', async () => {
   const t = await shop('Build a shop', { 'What now with': 'n' }, 'edits', { T2: (v, o) => { writeFileSync(join(o.cwd, 'google-services.json'), '{}'); return undefined; } });
-  await assert.rejects(t.team.merge(), /does not bring this into your branch[\s\S]*google-services\.json/); assert.equal(t.repo.g('rev-parse', 'HEAD').trim(), t.start);
+  const card = () => t.cards.filter((c) => /^Careful/.test(c.q)).at(-1);
+  await t.team.merge(); assert.match(card().q, /google-services\.json/); assert.equal(card().best, 'n'); assert.equal(t.repo.g('rev-parse', 'HEAD').trim(), t.start, 'no means nothing happens');
+  t.host.answers.Careful = 'y'; await t.team.merge(); assert.ok(existsSync(join(t.repo.dir, 'google-services.json')), t.text()); assert.equal(t.srv.at('main'), t.start, 'and nothing was pushed');
 });
 test('work never lands on your branch, even when a script switched the copy to it', async () => {
   const t = await shop('Build a shop', { 'to this branch': 'n' }, 'edits', { T2: (v, o) => { execFileSync('git', ['checkout', '-q', '-b', 'develop'], { cwd: o.cwd }); return undefined; } });

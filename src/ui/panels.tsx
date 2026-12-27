@@ -1,5 +1,6 @@
 import { Box, Text } from 'ink';
 import { useEffect, useState, type ReactNode } from 'react';
+import { MIND } from '../core/tally.js';
 import { MODE_HELP, NAMES, VENDORS, type Vendor } from '../core/types.js';
 import type { Active } from '../engine/team.js';
 import { plain } from './ansi.js';
@@ -27,9 +28,15 @@ export function Line({ item, root, version }: { item: Item; root: string; versio
     case 'raw': return <Box flexDirection="column" marginTop={1}><Diff text={item.text} max={400} /></Box>;
     case 'msg':
       if (item.who === 'you') return <Box marginTop={1}><Box flexShrink={0}><T tone="borderFocused" bold>{SIGN.point} </T></Box><T bold>{plain(item.text)}</T></Box>;
+      if (item.who === 'trio' && item.role === 'trio') return <Voice text={item.text} />;
       if (item.who === 'trio') return <Box marginTop={1} paddingLeft={2}><Md text={item.text} /></Box>;
       return <Message who={item.who} role={item.role} text={item.text} />;
   }
+}
+/** TRIO itself: its name in the colours of the three. */
+export const Name = (): ReactNode => <Text bold><T tone="aiClaude" bold>T</T><T tone="aiGpt" bold>R</T><T tone="aiGemini" bold>I</T><T tone="textMain" bold>O</T></Text>;
+function Voice({ text }: { text: string }): ReactNode {
+  return <Box flexDirection="column" marginTop={1} borderStyle="single" borderTop={false} borderRight={false} borderBottom={false} {...border('borderFocused')} paddingLeft={1}><Name /><Md text={text} /></Box>;
 }
 /** What an AI says: its name and a thin bar in its own colour. The colour belongs to the AI, the role is a word. */
 export function Message({ who, role, text }: { who: Vendor; role?: string | undefined; text: string }): ReactNode {
@@ -60,21 +67,21 @@ export function Home({ ctx, width, room }: { ctx: Ctx; width: number; room: numb
   </Box>;
 }
 
-export const keysHeight = (width: number): number => 2 + (width >= 84 ? 5 : 10);
+export const keysHeight = (width: number): number => 2 + (width >= 84 ? 6 : 12);
 /** The keys, shown with "?" and hidden again with the next key. */
 export function Keys({ width }: { width: number }): ReactNode {
-  const list = [['Enter', 'send'], ['Shift+Enter or \\ Enter', 'new line'], ['Shift+Tab', 'switch the mode'], ['Esc, Esc Esc', 'talk about a question, stop all'], ['↑ ↓', 'what you typed before'], ['Ctrl+C twice', 'quit, the work is saved'], ['/', 'commands'], ['@', 'talk to one AI'], ['!', 'run a command yourself'], ['Ctrl+U, Ctrl+W', 'delete the line, a word']];
+  const list = [['Enter', 'send'], ['Shift+Enter or \\ Enter', 'new line'], ['Shift+Tab', 'switch the mode'], ['Esc, Esc Esc', 'talk about a question, stop all'], ['↑ ↓', 'what you typed before'], ['Ctrl+C twice', 'quit, the work is saved'], ['/', 'commands'], ['@', 'talk to one AI'], ['!', 'run a command yourself'], ['Ctrl+S', 'send a waiting message now'], [process.platform === 'win32' ? 'Alt+V' : 'Ctrl+V', 'paste a picture, or drag the file in'], ['Ctrl+U, Ctrl+W', 'delete the line, a word']];
   return <Box flexDirection="column" width={width} borderStyle="round" {...border('border')} paddingX={1}>
     <Box flexWrap="wrap">{list.map(([k, what]) => <Box key={k} width={width >= 84 ? '50%' : '100%'}><Text wrap="truncate-end"><T tone="textLink">{k!.padEnd(24)}</T><T>{what}</T></Text></Box>)}</Box>
   </Box>;
 }
 
-const STEPS = ['Ideas', 'Review', 'Plan', 'Advice', 'Agree', 'Build', 'Final'];
+const STEPS = ['Ideas', 'Review', 'Plan', 'Advice', 'Agree', 'Assign', 'Build', 'Final'];
 /** Which of the seven steps a phase title belongs to, or -1. */
-export const stepOf = (title: string): number => { const n = /^(\d)\./.exec(title); return n ? Number(n[1]) - 1 : /^Final/.test(title) ? 6 : /^Building/.test(title) ? 5 : -1; };
+export const stepOf = (title: string): number => { const n = /^(\d)\./.exec(title); return n ? Number(n[1]) - 1 : /^Final/.test(title) ? 7 : /^Building/.test(title) ? 6 : /^Who builds/.test(title) ? 5 : -1; };
 function Steps({ now, width }: { now: number; width: number }): ReactNode {
   const here = <T tone="statusRunning" bold>{SIGN.now} {STEPS[now]}</T>;
-  if (width < 74) return <Text>{here}<T tone="textHint">  step {now + 1} of {STEPS.length}</T></Text>;
+  if (width < 85) return <Text>{here}<T tone="textHint">  step {now + 1} of {STEPS.length}</T></Text>;
   return <Text wrap="truncate-end">{STEPS.map((s, i) => <Text key={s}>{i ? <T tone="border"> ─ </T> : null}{i < now ? <T tone="statusSuccess">{SIGN.ok} {s}</T> : i === now ? here : <T tone="textHint">{s}</T>}</Text>)}</Text>;
 }
 function Bar({ done, all, size }: { done: number; all: number; size: number }): ReactNode {
@@ -83,8 +90,8 @@ function Bar({ done, all, size }: { done: number; all: number; size: number }): 
 }
 
 /** What each AI took since the work began. */
-function Sums({ use, width }: { use: { vendor: Vendor; ms: number; tokens: number }[]; width: number }): ReactNode {
-  return <Text wrap="truncate-end">{use.map((u, i) => <Text key={u.vendor}>{i ? <T tone="border">  {SIGN.dot}  </T> : null}<T tone={AI[u.vendor]}>{NAMES[u.vendor]}</T> <T tone="textHint">{width < 90 ? `${took(u.ms).replace(/ \d+s$/, '')}${u.tokens ? ` ${SIGN.down}${many(u.tokens)}` : ''}` : spent(u.ms, u.tokens, '')}</T></Text>)}</Text>;
+function Sums({ use, mind, width }: { use: { vendor: Vendor; ms: number; tokens: number }[]; /** TRIO's own thinking */ mind: { ms: number; tokens: number } | null; width: number }): ReactNode {
+  return <Text wrap="truncate-end">{use.map((u, i) => <Text key={u.vendor}>{i ? <T tone="border">  {SIGN.dot}  </T> : null}<T tone={AI[u.vendor]}>{NAMES[u.vendor]}</T> <T tone="textHint">{width < 90 ? `${took(u.ms).replace(/ \d+s$/, '')}${u.tokens ? ` ${SIGN.down}${many(u.tokens)}` : ''}` : spent(u.ms, u.tokens, '')}</T></Text>)}{mind && width >= 100 ? <><T tone="border">  {SIGN.dot}  </T><Name /> <T tone="textHint">{spent(mind.ms, mind.tokens, '')}</T></> : null}</Text>;
 }
 /**
  * What everyone is doing right now: the step, the progress, and one line for each task and AI.
@@ -107,7 +114,7 @@ export function Live({ ctx, width, room }: { ctx: Ctx; width: number; room: numb
     return lines.length ? <Box flexDirection="column" marginTop={1} width={width}>{lines}</Box> : null;
   }
   const working = (s: { status: string }): boolean => ['working', 'checking', 'reviewing'].includes(s.status);
-  const all = building?.tasks ?? [], steps = path, bar = all.length > 1, face = room > 3 || (room > 1 && !all.length && !act.length), use = team.spending(), sums = room > 6 && use.length > 1, space = room - 1 - Number(Boolean(steps)) - Number(bar) - Number(face) - Number(sums);
+  const all = building?.tasks ?? [], steps = path, bar = all.length > 1, face = room > 3 || (room > 1 && !all.length && !act.length), use = team.spending(), sums = room > 6 && use.length > 1, box = team.mailbox(), mail = box.slice(0, room > 9 ? 3 : room > 4 ? 1 : 0), back = team.canTakeBack(), send = team.canSendNow(), keys = mail.length > 0 && room > 6 && (back || send), space = room - 1 - Number(Boolean(steps)) - Number(bar) - Number(face) - Number(sums) - mail.length - Number(keys);
   // A long list shows what is moving first, then what comes next.
   const rank = (s: { status: string }): number => (working(s) ? 0 : s.status === 'waiting' ? 1 : 2);
   const others = act.filter((a) => !all.some((s) => a.label.split(' ').includes(s.id))).slice(0, Math.max(0, space)), left = space - others.length;
@@ -123,13 +130,15 @@ export function Live({ ctx, width, room }: { ctx: Ctx; width: number; room: numb
     </Text>;
   });
   return <Box flexDirection="column" marginTop={1} width={width}>
-    {face ? <Trio team={team.available()} working={VENDORS.filter((v) => act.some((a) => a.vendor === v))} step={step} done={all.filter((t) => t.status === 'merged').length} waiting={waiting} spent={spent(Date.now() - team.began, use.reduce((n, u) => n + u.tokens, 0))} poked={() => store.poked} width={width} /> : null}
-    {sums ? <Sums use={use} width={width} /> : null}
+    {face ? <Trio team={team.available()} working={VENDORS.filter((v) => act.some((a) => a.vendor === v && a.label !== MIND))} mind={act.some((a) => a.label === MIND)} step={step} done={all.filter((t) => t.status === 'merged').length} waiting={waiting} spent={spent(Date.now() - team.began, use.reduce((n, u) => n + u.tokens, team.thought()?.tokens ?? 0))} poked={() => store.poked} width={width} /> : null}
+    {sums ? <Sums use={use} mind={team.thought()} width={width} /> : null}
     {steps ? <Steps now={step} width={width} /> : null}
     {bar ? <Bar done={all.filter((t) => t.status === 'merged').length} all={all.length} size={Math.min(30, width - 20)} /> : null}
     {tasks}
     {all.length > kept.size && left > 0 ? <T tone="textHint">  … {all.length - kept.size} more, /tasks shows all</T> : null}
-    {others.map((a) => <Text key={`${a.vendor}${a.label}${a.since}`} wrap="truncate-end"><Hop who={a.vendor} /> <T tone={AI[a.vendor]}>{NAMES[a.vendor].padEnd(7)}</T><T>{cut(a.label, 14).padEnd(14)}</T> {doing(a)}</Text>)}
+    {others.map((a) => <Text key={`${a.vendor}${a.label}${a.since}`} wrap="truncate-end">{a.label === MIND ? <><Hop /> <Name />{'   '}<T>{'thinking'.padEnd(14)}</T></> : <><Hop who={a.vendor} /> <T tone={AI[a.vendor]}>{NAMES[a.vendor].padEnd(7)}</T><T>{cut(a.label, 14).padEnd(14)}</T></>} {doing(a)}</Text>)}
+    {mail.map((m, i) => { const state = `${m.state}${i === mail.length - 1 && box.length > mail.length ? `, and ${box.length - mail.length} more` : ''}`; return <Text key={`mail${i}`} wrap="truncate-end"><T tone="textLink" bold>{SIGN.point} your message</T><T> "{cut(plain(m.text).replace(/\s+/g, ' '), Math.max(10, width - state.length - 21))}"</T><T tone="textHint">  {state}</T></Text>; })}
+    {keys ? <Text wrap="truncate-end">  {back ? <><T tone="textLink">↑</T><T tone="textHint"> edit it{send ? ` ${SIGN.dot} ` : ''}</T></> : null}{send ? <><T tone="textLink">Ctrl+S</T><T tone="textHint"> send it now, {team.queued() ? 'which stops the answer that is being written' : 'which interrupts whoever builds'}</T></> : null}</Text> : null}
   </Box>;
 }
 

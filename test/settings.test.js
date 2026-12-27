@@ -35,7 +35,7 @@ test('a model you set stays set: looking at the menu, and an AI that cannot list
   await t.model('gpt gpt-6.1-moon high'); assert.deepEqual(saved().gpt, set);
   // Whoever only presses Enter in the menus gets what was set, because the cursor starts there.
   const seen = []; t.store.menu = async (q, c) => { const at = Math.max(0, c.findIndex((x) => x.now)); seen.push(c); return c[at].key; };
-  await t.model('gpt'); assert.deepEqual(saved().gpt, set); assert.equal(seen.length, 2); assert.match(seen[0][0].label, /Let GPT decide +its best one for each task, otherwise 6\.3 Star/); assert.equal(seen[0][0].best, true);
+  await t.model('gpt'); assert.deepEqual(saved().gpt, set); assert.equal(seen.length, 2); assert.match(seen[0][0].label, /Let the manager decide +the best one for each task, otherwise 6\.3 Star/); assert.equal(seen[0][0].best, true);
   const other = await start(); other.cfg.members.gpt = { ...set }; other.lists.gpt = null; await other.model('gpt');
   assert.deepEqual(other.cfg.members.gpt, set); assert.deepEqual(saved().gpt, set); assert.match(other.notes.join('\n'), /initialize got no answer[\s\S]*Nothing was changed\. Still set: GPT 6\.1-moon · high/);
   await other.model('gpt new-one'); assert.deepEqual(other.cfg.members.gpt, { ...set, model: 'new-one' }, 'a model you typed is taken, and the effort stays');
@@ -52,7 +52,7 @@ test('switching an AI off in one window keeps the model that another window chos
 
 test('Esc closes a menu without changing anything, and does not count towards stopping the team', async () => {
   const { term, team, cfg, store, notes } = await start({ screen: {} }); cfg.members.claude = { enabled: true, model: 'small', effort: 'high' }; let stopped = 0; team.stop = () => { stopped++; };
-  await term.key(...'/model claude', ENTER); await term.see(/Which Claude model\?/); assert.match(term.text(), /▌ +3 +Small 5\.6 +\(in use\)/); assert.match(term.text(), /Let Claude decide +its best one for each task, otherwise Big 5\.6 +\(recommended\)/); assert.match(term.text(), /Esc close, change nothing/);
+  await term.key(...'/model claude', ENTER); await term.see(/Which Claude model\?/); assert.match(term.text(), /▌ +3 +Small 5\.6 +\(in use\)/); assert.match(term.text(), /Let the manager decide +the best one for each task, otherwise Big 5\.6 +\(recommended\)/); assert.match(term.text(), /Esc close, change nothing/);
   await wait(700); await term.key(DOWN, ESC); await wait(100); assert.doesNotMatch(term.text(), /Which Claude model/); assert.match(term.text(), /what should we build/); assert.deepEqual(cfg.members.claude, { enabled: true, model: 'small', effort: 'high' }); assert.equal(notes.length, 0, 'no error either');
   void submit({ team, store, note() {} }, '/mode'); await term.see(/Which mode\?/); await term.key(ESC); await wait(100); await term.key(ESC); await wait(100); assert.equal(stopped, 0); assert.equal(team.gate.mode, 'ask');
 });

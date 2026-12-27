@@ -1,6 +1,6 @@
 // Questions of the team: a recommended answer, an answer in your own words, and talking about it before you answer.
 import assert from 'node:assert/strict';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { FakeAgent, j, tempRepo } from './helpers/fake-team.js';
@@ -42,9 +42,9 @@ test('trio recommends by what really happened, and never vouches for work with d
 });
 
 test('an own answer to any other question is talked over, and the question comes back', async () => {
-  const t = await make({ discussion: (v, o) => { assert.equal(o.access, 'read'); return 'Commit them, it is only a draft.'; } }, { 'not committed': own('What happens to my file?', 'g'), 'Build this?': 'k' });
-  writeFileSync(join(t.repo.dir, 'draft.txt'), 'x\n'); await t.team.start(() => t.team.team('shop'));
-  const talk = t.log.find((x) => x.label === 'discussion'); assert.match(talk.prompt, /What happens to my file\?/); assert.match(talk.prompt, /Start without them[\s\S]*draft\.txt/); assert.match(t.text(), /only a draft/); assert.equal(t.host.asked.filter((q) => /not committed/.test(q) && !/Your own/.test(q)).length, 2);
+  const t = await make({ discussion: (v, o) => { assert.equal(o.access, 'read'); return 'Set it up, it is only a folder.'; } }, { 'not a git project': own('What happens to my files?', 'y'), 'Build this?': 'k' });
+  rmSync(join(t.repo.dir, '.git'), { recursive: true, force: true }); await t.team.start(() => t.team.team('shop'));
+  const talk = t.log.find((x) => x.label === 'discussion'); assert.match(talk.prompt, /What happens to my files\?/); assert.match(talk.prompt, /not a git project[\s\S]*one AI works right here/); assert.match(t.text(), /only a folder/); assert.equal(t.host.asked.filter((q) => /not a git project/.test(q) && !/Your own/.test(q)).length, 2);
 });
 
 async function screen(over = {}, o = {}) {

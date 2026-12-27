@@ -30,7 +30,7 @@ Prompts travel through stdin, never as arguments. Windows `.cmd` launchers break
 
 Every vendor is set to ask about everything. `core/gate.ts` answers, with one policy. Otherwise "auto" would mean three different things.
 
-Look-only steps: the vendor is started without writing tools (Claude), in a read-only sandbox (GPT) or in plan mode (Gemini), and the gate refuses as well. On Windows, a command the gate allows runs outside Codex's sandbox, so there the gate is the only lock. That is why `risk.ts` calls a command "only looking" only when none of its options can write or start something. Planning also happens in a throwaway copy, and a reviewer's stray changes are undone.
+Look-only steps: the vendor is started without writing tools (Claude), in a read-only sandbox (GPT) or in plan mode (Gemini), and the gate refuses as well. On Windows, a command the gate allows runs outside Codex's sandbox, so there the gate is the only lock. That is why `risk.ts` calls a command "only looking" only when none of its options can write or start something. Planning also happens in a throwaway copy, and a reviewer's stray changes are undone. In auto mode the reviewer of a task may run commands by the same rules as its engineer; its copy is put back to the reviewed commit afterwards.
 
 `core/reach.ts` finds the paths a command names (`~`, `$HOME`, full paths, `..`), so a command cannot reach outside the project where a vendor's own read tool would have to ask. `secretFile` in `core/risk.ts` is the one list of secret files, for tools, commands and commits.
 
@@ -38,7 +38,13 @@ Look-only steps: the vendor is started without writing tools (Claude), in a read
 
 A task works in its own copy under `~/.trio/wt`. In auto mode, an AI there that changes your real folder or another copy is refused with a message, not a question, because the same files are in its own copy.
 
-What a user types or pastes onto a question never picks an answer: it goes to the text field. `/btw` is one read-only turn with its own session; its label may not raise a question, and it is not saved in the shared chat.
+What a user types or pastes onto a question never picks an answer: it goes to the text field.
+
+TRIO's own thinking (`think` in `engine/team.ts`, label `trio`) is one short read-only turn. Its label may not raise a question. When it fails or takes longer than 25 seconds, everything goes on as without it, and no AI counts as broken. What it says is only shown, or given to an engineer as a suggestion from trio. It never gets into `run.notes` or `run.goal`, because those are read as the user's own words, and a push may follow from them. For the same reason the manager may notice that a message is about the finished work, but that only brings up the question.
+
+A message typed during a run is a note in `run.notes`. `told` on a task says how many its engineer was given, so a new one is always built in before the review, and one that comes later is built in during the final check. "Has your message" is shown only when a prompt with it really went out.
+
+A picture is a name in the text, `[image name.png]`, and a file in `~/.trio/images`. Each adapter adds the pictures its prompt names. Only names from that folder count, so no text can make trio send another file.
 
 "Don't ask again" has two kinds of rule. `cmd:npm test` covers that command with more options; every part of a line has to be covered or only look. `exact:` covers one whole line, word for word, and is the only kind for a risky command, for inline code such as `node -e` and for a line with several new commands. Rules for the project are in `~/.trio/projects/<id>/allowed.json`; serious ones last until trio closes, and secrets, administrator rights, hidden code and other folders are never remembered. A command that holds a key is not saved.
 
@@ -60,10 +66,10 @@ git starts programs named in `.git/config` and `.git/hooks`. `core/git.ts` switc
 |---|---|
 | Copying the first answer | proposals are written in parallel and hidden |
 | Preferring your own brand | names are hidden, order is shuffled, nobody scores itself |
-| The manager favouring itself | the manager may not assign tasks; a formula does, and a tie is a draw from the task's text, not the order of a list |
-| One model for everything | when the user left the model open, each AI picks from its account's live list for each task and sees the results per model |
+| The manager favouring itself | a formula that knows no names proposes who does what (a tie is a draw from the task's text, not the order of a list), and the advisor, which is another AI unless you set it otherwise, recommends first. The manager then decides with a reason for each task, which you see in the plan. Without a usable answer the formula counts |
+| One model for everything | when the user left the model open, each AI names its best one per task from its account's live list, and the manager decides with the results per model in view |
 | Grading your own work | the reviewer is always another AI, and is not told who wrote it |
-| Bragging | bids count for 50%, real results 35%, fair load 15% |
+| Bragging | in the formula, bids count for 50%, real results 35%, fair load 15% |
 | A reviewer waving something through | serious findings hold work back whatever the verdict says, and an unknown severity counts as serious |
 | Parts that only work alone | two AIs other than the manager review the joined result |
 | Claiming it works | trio runs the checks itself and shows the reviewer the result |
@@ -80,6 +86,8 @@ A task that only finds something out (`read_only`) has no change to review, so a
 If work is not accepted after 3 rounds, another AI takes over. If that fails too, you decide. If an AI reaches its plan limit, its task moves with the half-finished code.
 
 ## 6. git worktrees for isolation
+
+A run starts from `Git.snapshot`: a commit of your files as they are now, made on a list (index) of its own and kept under `refs/trio/<run>/start`. No branch, file or staged change of yours moves. Keys and logins are left out, and you are told. At the end `Git.adopt` brings that commit into your branch right before the team's commit; only the branch and git's list change, never a file. If the next step then fails, both are put back. `/undo` uses `Git.release` to open your changes again. If you committed or put away your changes in the meantime, the work goes on top of what is there.
 
 Each task gets its own branch and folder under `~/.trio/wt`. The user's folder is untouched until the last step. The path is short because Windows limits path length, and outside the project so linters and test runners do not find it.
 

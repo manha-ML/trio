@@ -1,6 +1,6 @@
 {
   "name": "trio-cli",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "description": "Claude, GPT and Gemini working as one coding team in one terminal, on your own subscriptions.",
   "license": "MIT",
   "author": "trio contributors",

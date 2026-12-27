@@ -3,8 +3,10 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { guarded, lasts, REMOVES, stops } from './auto.js';
 import { HOME } from './config.js';
+import { IMAGES } from './images.js';
 import { inside, locked, namedPaths, withoutTools } from './reach.js';
 import { redact } from './redact.js';
+import { MIND } from './tally.js';
 import { classify, movesBranches, parts, reaching, rememberable, secretFile, unwrap } from './risk.js';
 import type { ActionRequest, Host, Mode, Verdict } from './types.js';
 export { inside };
@@ -31,13 +33,11 @@ const exact = (command: string, scope: Scope | null): { key?: string; scope?: Sc
 
 /** The label of a talk about a question that waits for the user. */
 export const TALK = 'discussion';
-/** The label of a question on the side, asked with /btw. */
-export const ASIDE = 'btw';
 /** Where the AIs and trio keep their settings and logins. A change there could switch off the questions themselves. */
 const PRIVATE = [HOME, ...['.trio', '.claude', '.claude.json', '.codex', '.gemini', '.antigravity'].map((x) => join(homedir(), x))];
 /** Git commands that send work to a server. */
 const SENDS = /\b(push|send-pack|gh|glab|hub)\b/i;
-const COPIES = join(HOME, 'wt'), COPY = /^(cp|copy|xcopy|robocopy|copy-item|cpi)\b/i;
+const COPIES = join(HOME, 'wt'), COPY = /^(cp|copy|xcopy|robocopy|copy-item|cpi)\b/i, MOVE = /^(mv|move|move-item|mi|ren|rename|rename-item)\b/i;
 /**
  * The single place where permission is decided. Each vendor CLI is told to ask about everything;
  * this class answers. One policy for three AIs, so no AI is looser than another.
@@ -60,7 +60,7 @@ export class Gate {
     if (this.mode === 'yolo' && !readOnly) return { d: 'allow' };
     const risk = r.kind === 'command' ? classify(r.command ?? '') : null;
     const paths = r.kind === 'command' ? namedPaths(r.command ?? '', r.cwd) : r.paths ?? [];
-    const outside = paths.filter((p) => !inside(r.cwd, p));
+    const given = this.given(r), outside = paths.filter((p) => !inside(r.cwd, p) && !given(p));
     const secret = paths.find(secretFile);
 
     // Looking: a vendor's own read and search tools, and commands that only look. The same rules for both.
@@ -114,8 +114,15 @@ export class Gate {
   }
   /** The folders an AI works in: where it is now, and the project itself. */
   private own(r: ActionRequest): string[] { return this.kept.root ? [r.cwd, this.kept.root] : [r.cwd]; }
+  /** The pictures you gave to the team are theirs to look at and to copy, wherever they work, but not to change or to move away. */
+  private given(r: ActionRequest): (p: string) => boolean {
+    const there = (word: string | undefined): boolean => Boolean(word) && namedPaths(`cat ${word}`, r.cwd).some((p) => inside(IMAGES, p));
+    const changes = r.kind === 'edit' || (r.kind === 'command' && parts(unwrap(r.command ?? '')).some((x) => MOVE.test(x) || (COPY.test(x) && there(/("[^"]*"|'[^']*'|\S+)\s*$/.exec(x)?.[1])) || [...x.matchAll(/>\s*("[^"]*"|'[^']*'|[^\s>&|]+)/g)].some((m) => there(m[1]))));
+    return (p) => !changes && inside(IMAGES, p);
+  }
   /** Auto mode, outside the working folder. That goes on, except in two places. */
-  private elsewhere(r: ActionRequest, outside: string[]): Decision {
+  private elsewhere(r: ActionRequest, away: string[]): Decision {
+    const given = this.given(r), outside = away.filter((p) => !given(p));
     // A task has its own copy. Your real folder and the other copies stay as they are, and nobody has to ask you for that.
     const taken = (p: string): boolean => inside(COPIES, p) || Boolean(this.kept.root && inside(this.kept.root, p));
     if (inside(COPIES, r.cwd) && outside.some(taken)) {
@@ -144,7 +151,7 @@ export class Gate {
     if (first.d === 'allow') { this.log(r, { allow: true }, 'policy'); return { allow: true }; }
     if (first.d === 'deny') { const v = { allow: false, message: first.why }; this.log(r, v, 'policy'); return v; }
     // While you talk about a question, that talk must not raise another one: this queue may be waiting for the first.
-    if (r.label === TALK || r.label === ASIDE) { const v = { allow: false, message: 'Nobody can approve this now. Answer from what you can read without asking.' }; this.log(r, v, 'policy'); return v; }
+    if (r.label === TALK || r.label === MIND) { const v = { allow: false, message: 'Nobody can approve this now. Answer from what you can read without asking.' }; this.log(r, v, 'policy'); return v; }
     // One question on screen at a time. Decide again when our turn comes: you may have said "always" or changed mode meanwhile.
     const turn = this.queue.then(async (): Promise<Verdict> => {
       if (signal?.aborted) return { allow: false, message: 'Stopped by the user.' };

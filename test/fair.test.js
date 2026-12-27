@@ -20,7 +20,7 @@ test('on a tie no AI is ahead because of its place in the list', () => {
   const one = (title) => allocate([{ ...PLAN.tasks[0], title }], {}, V, s)[0].owner; assert.equal(new Set(Array.from({ length: 40 }, (_, i) => one(`job ${i}`))).size, 3, 'also for one task without bids, as in /solo');
   for (let i = 0; i < 4; i++) s.add('gemini', 'backend', { firstPass: true, rework: 0, failed: false }); assert.equal(ranked(V, 'backend', s, 'any')[0], 'gemini', 'real results decide'); fresh();
 });
-test('who manages or advises makes no difference to who builds', async () => {
+test('who manages or advises makes no difference to what the formula proposes', async () => {
   const seen = []; for (const m of V) { fresh(); const t = await make(bids(() => ({})), { 'Build this': 'k' }, { mode: 'edits', cfg: cfg({ manager: { vendor: m }, advisor: { vendor: V[(V.indexOf(m) + 1) % 3] } }) }); await t.team.start(() => t.team.team('Build a shop')); seen.push(t.team.run.tasks.map((x) => `${x.id} ${x.owner} ${x.reviewer}`).join()); }
   assert.equal(new Set(seen).size, 1, seen.join('\n'));
 });

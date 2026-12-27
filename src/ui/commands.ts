@@ -47,7 +47,7 @@ async function pickSeat(c: Ctx, what: string, args: string, current: (v?: Vendor
   if (!model && !list.length && now) { c.note('info', `Nothing was changed. Still set: ${c.team.seat(now)}. Try again later, or type the model yourself: /${what === 'one to change' ? 'model' : what} ${vendor} <model>`); return null; }
   if (!model && list.length) {
     const real = list.filter((m) => m.id !== 'default'), today = c.team.modelName(vendor);
-    const i = await menu(c, `Which ${NAMES[vendor]} model?`, [{ label: `Let ${NAMES[vendor]} decide  its best one for each task${today ? `, otherwise ${today}` : ''}`, now: Boolean(now && !now.model), best: true }, ...real.map((m) => ({ label: `${m.name}${m.note ? `  ${m.note}` : ''}`, now: m.id === now?.model }))]);
+    const i = await menu(c, `Which ${NAMES[vendor]} model?`, [{ label: `Let the manager decide  the best one for each task${today ? `, otherwise ${today}` : ''}`, now: Boolean(now && !now.model), best: true }, ...real.map((m) => ({ label: `${m.name}${m.note ? `  ${m.note}` : ''}`, now: m.id === now?.model }))]);
     model = i > 0 ? real[i - 1]!.id : undefined;
   } else if (model && list.length) {
     const hit = list.find((m) => m.id.toLowerCase() === model!.toLowerCase() || m.name.toLowerCase() === model!.toLowerCase());
@@ -66,15 +66,15 @@ async function pickSeat(c: Ctx, what: string, args: string, current: (v?: Vendor
 const ais = (before: string[]): readonly string[] => (before.length ? [] : VENDORS);
 const seats = (before: string[], team: Team | undefined): readonly string[] => { const v = vendorOf(before[0]); return !before.length ? VENDORS : !v || !team ? [] : before.length === 1 ? team.modelIds(v) : before.length === 2 ? team.effortsOf(v, before[1]!) : []; };
 const first = (...words: string[]) => (before: string[]): readonly string[] => (before.length ? [] : words);
+/** TRIO thinks along by itself, or only when you ask it something. */
+export const thinks = (t: Team): string => `TRIO thinks along: ${t.cfg.trio ? 'on (/use trio off saves that part of your plan)' : 'only when you ask with @trio (/use trio on)'}`;
 export const COMMANDS: Command[] = [
   { name: 'team', args: '<task>', help: 'whole team: ideas, review, plan, build', run: (c, a) => (a ? c.team.start(() => c.team.team(a)) : c.note('info', 'Write the task after /team.')) },
   { name: 'solo', args: '<task>', help: 'one AI builds, another reviews', run: (c, a) => (a ? c.team.start(() => c.team.solo(a)) : c.note('info', 'Write the task after /solo.')) },
   { name: 'ask', args: '<question>', help: 'get three separate opinions, nothing is changed', run: (c, a) => (a ? c.team.start(() => c.team.askAll(a)) : c.note('info', 'Write the question after /ask.')) },
-  { name: 'btw', args: '[@ai] <question>', help: 'a quick question on the side; the team goes on working and the chat stays as it is', live: true, run: async (c, a) => {
-    const m = /^@(\w+)\s*([\s\S]*)$/.exec(a.trim()), v = m ? vendorOf(m[1]) : undefined, q = (v ? m![2]! : a).trim();
-    if (!q) { c.note('info', 'Example: /btw what does the cart use for prices?   or   /btw @gpt ...'); return; }
-    const r = await c.team.btw(q, v);
-    c.store.add({ t: 'msg', who: r.who, role: 'btw', text: r.text }, false); } },
+  { name: 'btw', args: '<question>', help: 'ask TRIO something on the side; the team goes on working and the chat stays as it is', live: true, run: async (c, a) => {
+    const q = a.trim(); if (!q) { c.note('info', 'Example: /btw what does the cart use for prices?'); return; }
+    c.store.add({ t: 'msg', who: 'trio', role: 'trio', text: await c.team.btw(q) }, false); } },
   { name: 'manager', args: '[ai] [model] [effort]', help: 'choose who manages', live: true, fill: seats, run: async (c, a) => { const s = await pickSeat(c, 'manager', a, (v) => (!v || c.team.cfg.manager.vendor === v ? c.team.cfg.manager : null), DEFAULTS.manager.vendor); if (s) { c.team.cfg.manager = s; saveConfig(c.team.cfg); c.note('ok', `Manager: ${c.team.seat(s)}`); } } },
   { name: 'advisor', args: '[ai|off] [model] [effort]', help: 'choose who advises, or off', live: true, fill: (b, t) => (b.length ? seats(b, t) : [...VENDORS, 'off']), run: async (c, a) => {
     if (/^(off|none)$/i.test(a.trim())) { c.team.cfg.advisor = null; saveConfig(c.team.cfg); c.note('ok', 'No advisor.'); return; }
@@ -116,7 +116,7 @@ export const COMMANDS: Command[] = [
       return `- **${NAMES[v]}** ${a.version ?? ''}: ${a.subscription ? `signed in${a.plan ? `, ${a.plan} plan` : ''}` : a.problem}${rest ? `, resting${resets(rest)}` : ''}\n  builds with ${c.team.modelName(v, m.model) || 'its default model'}${m.effort ? ` · ${m.effort}` : ''}${bad && !rest && a.subscription ? `\n  ${bad}` : ''}`;
     });
     const p = c.team.project;
-    c.say(`${lines.join('\n')}\n\nManager: ${c.team.seat(c.team.cfg.manager)}\nAdvisor: ${c.team.cfg.advisor ? c.team.seat(c.team.cfg.advisor) : 'off'}\nPlan limits: /usage\nMode: ${c.team.gate.mode}, council: ${c.team.cfg.council}\nPrepare: ${p.setup ?? 'nothing'}\nChecks: ${p.checks.join(', ') || 'none'}\nSaved chats: ${c.chats.list().length} (/history)${c.team.gate.rules.length ? `\nRuns without asking: ${c.team.gate.rules.map(ruleText).join(', ')} (/allow)` : ''}`); } },
+    c.say(`${lines.join('\n')}\n\nManager: ${c.team.seat(c.team.cfg.manager)}\nAdvisor: ${c.team.cfg.advisor ? c.team.seat(c.team.cfg.advisor) : 'off'}\n${thinks(c.team)}\nPlan limits: /usage\nMode: ${c.team.gate.mode}, council: ${c.team.cfg.council}\nPrepare: ${p.setup ?? 'nothing'}\nChecks: ${p.checks.join(', ') || 'none'}\nSaved chats: ${c.chats.list().length} (/history)${c.team.gate.rules.length ? `\nRuns without asking: ${c.team.gate.rules.map(ruleText).join(', ')} (/allow)` : ''}`); } },
   { name: 'version', help: 'versions of trio and the three AI programs', live: true, run: async (c) => c.say((await versions(c.team.cfg, Object.fromEntries(VENDORS.map((v) => [v, c.team.auth[v]?.version])))).map((l) => `- ${l.replace(/\s+/, ' ')}`).join('\n')) },
   { name: 'update', args: '[ai]', help: 'get the newest Claude, GPT and Gemini programs with their new models, and the newest trio', fill: ais, run: async (c, a) => {
     const v = vendorOf(a.trim()); if (a.trim() && !v) { c.note('info', 'Example: /update gpt, or /update for everything'); return; }
@@ -139,7 +139,8 @@ export const COMMANDS: Command[] = [
   { name: 'usage', args: '[ai]', help: 'how much of each plan is used, and when it resets', live: true, fill: ais, run: async (c, a) => {
     const v = vendorOf(a.trim()); if (a.trim() && !v) { c.note('info', 'Example: /usage gpt, or /usage for all three'); return; }
     await allUsage(c.team, c.say, v); } },
-  { name: 'use', args: '<ai> <on|off>', help: 'switch an AI on or off', fill: (b) => (!b.length ? VENDORS : b.length === 1 ? ['on', 'off'] : []), run: async (c, a) => { const [n, s] = a.split(/\s+/); const v = vendorOf(n); if (!v || !/^(on|off)$/i.test(s ?? '')) { c.note('info', 'Example: /use gemini off'); return; } c.team.cfg.members[v].enabled = /on/i.test(s!); saveConfig(c.team.cfg); await c.team.refreshAuth(v); c.note('ok', `${NAMES[v]} is ${s!.toLowerCase()}.`); } },
+  { name: 'use', args: '<ai> <on|off>', help: 'switch an AI on or off', fill: (b) => (!b.length ? [...VENDORS, 'trio'] : b.length === 1 ? ['on', 'off'] : []), run: async (c, a) => { const [n, s] = a.split(/\s+/); const v = vendorOf(n);
+    if (/^trio$/i.test(n ?? '') && /^(on|off)$/i.test(s ?? '')) { c.team.cfg.trio = /on/i.test(s!); saveConfig(c.team.cfg); c.note('ok', c.team.cfg.trio ? 'TRIO thinks along again.' : 'TRIO no longer thinks along by itself, which saves some of your plan. @trio still answers when you ask.'); return; } if (!v || !/^(on|off)$/i.test(s ?? '')) { c.note('info', 'Example: /use gemini off'); return; } c.team.cfg.members[v].enabled = /on/i.test(s!); saveConfig(c.team.cfg); await c.team.refreshAuth(v); c.note('ok', `${NAMES[v]} is ${s!.toLowerCase()}.`); } },
   { name: 'council', args: '<full|light>', help: 'light skips the idea review and saves quota', live: true, fill: first('full', 'light'), run: (c, a) => { const m = a.trim(); if (m !== 'full' && m !== 'light') { c.note('info', `Now: ${c.team.cfg.council}. Choose /council full or /council light.`); return; } c.team.cfg.council = m; saveConfig(c.team.cfg); c.note('ok', `Council: ${m}`); } },
   { name: 'checks', args: '[cmd; cmd]', help: 'commands that prove the project works', live: true, run: (c, a) => { if (a.trim()) { c.team.project.checks = a.split(';').map((x) => x.trim()).filter(Boolean); c.team.project.confirmed = true; saveProject(c.team.root, c.team.project); } c.note('ok', `Prepare: ${c.team.project.setup ?? 'nothing'}. Checks: ${c.team.project.checks.join('; ') || 'none'}`); } },
   { name: 'allow', args: '[command]', help: "what runs without asking: add a command, or take one back", live: true, run: async (c, a) => {
@@ -181,14 +182,18 @@ export async function submit(c: Ctx, line: string): Promise<void> {
     }
     if (text.startsWith('!')) { const r = await run(text.slice(1), [], { cwd: resolve(c.team.root), shell: true, ms: 10 * 60_000 }); c.store.add({ t: 'raw', text: `${r.out}${r.err}`.trimEnd() || `(finished with code ${r.code})` }); return; }
     const at = /^@(\w+)\s*([\s\S]*)$/.exec(text), v = at ? vendorOf(at[1]) : undefined, question = c.store.waiting;
+    // TRIO itself, at any time. It uses the model of your advisor or manager, and never disturbs them at work.
+    if (/^trio$/i.test(at?.[1] ?? '')) {
+      const q = at![2]!.trim(); if (!q) { c.note('info', 'Example: @trio what is Gemini doing right now?'); return; }
+      c.store.add({ t: 'msg', who: 'trio', role: 'trio', text: await c.team.btw(question ? `${q}\n\n(On screen a question waits for the user:\n${inWords(question)})` : q) }); return;
+    }
     // You put a question aside: this is about it, and it goes on waiting for you.
     if (question) { await c.team.discuss(v ? at![2]! || 'What do you think?' : text, inWords(question), v); return; }
-    if (c.team.busy) {
-      if (c.team.run && ['planning', 'planned', 'building'].includes(c.team.run.status)) c.team.addNote(text);
-      else c.note('warn', 'Still working on the last message. Esc twice stops it.');
-      return;
-    }
-    if (v) { if (at![2]!.trim()) await c.team.start(() => c.team.chat(v, at![2]!)); else c.note('info', `Write your message after @${at![1]}.`); return; }
-    await c.team.start(() => c.team.message(text));
+    if (v && !at![2]!.trim()) { c.note('info', `Write your message after @${at![1]}.`); return; }
+    const go = (): Promise<void> => (v ? c.team.chat(v, at![2]!) : c.team.message(text));
+    if (c.team.busy) { c.team.tell(text, go); return; }
+    await c.team.start(go);
   } catch (e) { if ((e as Error).name !== 'StoppedError') c.note('error', blame(e as Error)); }
 }
+/** What you can type, in a few lines, so TRIO can tell you how something is done. */
+export const guide = (): string => `${COMMANDS.map((x) => `/${x.name}${x.args ? ` ${x.args}` : ''}: ${x.help}`).join('\n')}\n@claude, @gpt, @gemini <message>: that AI answers or works right in the folder\n@trio <question>: ask TRIO\n!<command>: run a shell command\nShift+Tab: next mode. Esc twice: stop everyone.`;

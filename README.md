@@ -63,8 +63,9 @@ Type what you want. The manager answers, gives it to one AI, or calls the whole 
 | `/team <task>` | whole team: ideas, review, plan, build |
 | `/solo <task>` | one builds, another reviews |
 | `/ask <question>` | three separate opinions |
-| `/btw <question>` | a quick question on the side, also while the team works. One AI answers (`/btw @gpt ...` picks which); nobody is disturbed, nothing is changed, and it stays out of the chat |
-| `@gpt <message>` | talk to one AI directly, in your real folder |
+| `@claude`, `@gpt`, `@gemini <message>` | talk to one AI directly, in your real folder |
+| `@trio <question>` | ask TRIO itself, also while the team works: what is going on, what an error means, how something is done. TRIO only reads and suggests |
+| `/btw <question>` | the same on the side: it stays out of the chat |
 | `/manager`, `/advisor` | choose AI, model and effort from your account's live list |
 | `/model gemini` | model and effort an AI uses when it builds or reviews; it stays set until you change it. Every menu starts on what is in use, marks what trio recommends, and Esc closes it without changing anything |
 | `/history` | saved chats: list, `/history 2` to reopen, `/history upi` to search |
@@ -73,14 +74,20 @@ Type what you want. The manager answers, gives it to one AI, or calls the whole 
 | `/undo` | take the team's last work back out of your branch |
 | `/logout` | sign out of one account or all of them: `/logout gpt`, `/logout all` (also `trio logout`). It uses each company's own logout, so that program is signed out on this computer too |
 | `/update` | newest Claude, GPT and Gemini programs with their new models, and newest trio (also `trio update`). `/update gpt` does one |
-| `/usage` | how much of each plan is used and when it resets (also `trio usage`) |
+| `/usage` | for each account: how much of its plan is used and left, when it resets, and how many tokens it wrote in trio today and in the last 7 days (also `trio usage`) |
 | `/status` | sign-in, models, settings |
 | `/scores` | how each AI really did on past work |
 | `/theme` | colours for a dark or a light terminal, or `auto` |
 | `/version` | versions of trio and the three AI programs (also `trio version`) |
 | `/help` | everything else |
 
-Type `/` for the command menu, `@` to pick one AI, and `?` for all keys. Shift+Tab switches the mode. Esc twice stops everyone. Anything you type while the team works is passed on to them.
+Type `/` for the command menu, `@` to pick one AI, and `?` for all keys. Shift+Tab switches the mode. Esc twice stops everyone.
+
+**Write at any time.** While the team works, your message goes to whoever builds, before their work is accepted. You see where it is: on its way, or "Claude has your message". A question gets an answer from TRIO at once. While an AI only answers you, the next message waits and starts by itself. Until somebody has it, the up arrow brings a message back so you can change it, and Ctrl+S sends it now, which interrupts the current step.
+
+**Pictures.** Drag a picture into the window, or press Alt+V (Ctrl+V on a Mac) to paste one from the clipboard. It shows as `[image name.png]` in your text, and every AI that gets the text sees the picture. PNG, JPG, GIF and WebP work. trio keeps a copy under `~/.trio/images`, not in your project. A picture that is already part of your project keeps its path in the text too, so "make public/logo.png smaller" means that file. On Linux, drag the file in or type its full path.
+
+**TRIO thinks along.** It explains errors in plain words, gives a tip when the team does not agree, and has an idea when a task is not accepted. In auto mode the engineer tries that idea once before you are asked. TRIO only suggests: it never changes a file, commits or pushes. It uses a little of your plans; `/usage` shows how much, and `/use trio off` stops it.
 
 When the team asks you something, trio marks the answer it recommends. You can always write or paste an answer of your own instead, or press Esc to talk about the question first; it waits until you come back to it with Enter on an empty line.
 
@@ -154,13 +161,16 @@ Found a security problem? Please use "Report a vulnerability" in the Security ta
 
 ## How a team run works
 
+The team starts from your files exactly as they are, also when nothing was ever committed. trio makes no commit for that: it keeps a private copy, and your branch, your files and what you staged stay untouched until you say yes at the end. In a folder without git trio suggests setting it up. If you say no, one AI does the work right there.
+
 1. **Ideas.** Each AI studies the project alone and proposes. Nobody sees the others.
 2. **Honest review.** Each scores the other two with names hidden, never its own.
 3. **One plan.** The manager picks the best parts and must answer every serious objection.
 4. **Advisor check.** A second opinion before anything is built.
-5. **Agree and share.** Everyone says yes or no and bids on tasks. A formula assigns them, and it favours no company: bids and real results count, and a tie is drawn. An AI whose model you left open also names its best model for each task. You approve, change or cancel.
-6. **Building.** Each task gets its own copy of the project. Your checks run, then a different AI reviews. A task that only finds something out changes no file and is accepted on its report. You see the code while it is written: who changes which file, and the first 12 lines of each change. Above it stands how long the work and each AI took, and how many tokens they wrote, such as `(1h 6m 20s · ↓ 81.4k tokens)`. The numbers come from the vendors' own programs.
-7. **Final check.** Everything is joined, your checks run again, and two AIs other than the manager review the whole. Serious problems are fixed, or shown to you.
+5. **Agree.** Everyone says yes or no, says how sure it is about each task, and names its own best model for it.
+6. **Who builds what.** Right before building, the manager decides which AI does each task, with which model and effort. It hears the advisor first, and sees everyone's bids, real results in this project and a proposal by a formula that knows no favourites. It gives a reason for each task. A model you set with `/model` stays. You approve, change or cancel.
+7. **Building.** Each task gets its own copy of the project. Your checks run, then a different AI reviews. In auto mode the reviewer may run things too, in that copy, which is put back afterwards. A task that only finds something out changes no file and is accepted on its report. You see the code while it is written: who changes which file, and the first 12 lines of each change. Above it stands how long the work and each AI took, and how many tokens they wrote, such as `(1h 6m 20s · ↓ 81.4k tokens)`. The numbers come from the vendors' own programs.
+8. **Final check.** Everything is joined, your checks run again, and two AIs other than the manager review the whole. Serious problems are fixed, or shown to you.
 
 **Then trio asks: commit and push?** You see the repo, the branch, the commit message, the files and the test result, and choose:
 
@@ -170,15 +180,17 @@ Found a security problem? Please use "Report a vulnerability" in the Security ta
 | `m` | the same, and main moves forward to it. Only when that is a plain fast-forward |
 | `n` | nothing. The work is kept, and `/finish` asks again, also tomorrow |
 
-- The branch is the one your request names ("on a new branch `feat/cart`"), otherwise the one you are on. "On a new branch" without a name gets one from the commit message. A branch you rule out ("but not to main") is never used, by the last step or by the team, without asking you. When your words speak of another branch and it is not clear which, trio asks too. Your own files and open changes stay as they are.
+- The branch is the one your request names ("on a new branch `feat/cart`"), otherwise the one you are on. "On a new branch" without a name gets one from the commit message. A branch you rule out ("but not to main") is never used, by the last step or by the team, without asking you. When your words speak of another branch and it is not clear which, trio asks too.
+- Changes you had not committed at the start go in first, as a commit of their own, so they are never mixed with the team's. trio tells you at the start and at the end. Until it is pushed, `/undo` opens them again.
 - trio's own program does this last step, so what goes out is exactly what was reviewed.
 - Before that, the team may use git too. In auto mode it commits, makes branches and pushes by itself when your request needs it. It asks you only before unreviewed work goes to your main branch, unless you named that branch, or when you said not to push. In the other modes it asks each time.
 - Before any push by the team, trio looks through what would leave this computer. When a key, `.env`, token or `google-services.json` file is in it, trio asks you and names the file, also in auto mode. Only yolo mode skips this.
-- The last step never forces a push, and refuses when a key, `.env`, token or `google-services.json` file is in the work.
+- The last step never forces a push. When a key, `.env`, token or `google-services.json` file is in the work, it warns you, recommends no, and does it only after your yes to exactly that, also in auto mode.
+- When something does not fit, trio says so and offers a way: a new branch, a merge, another review. It suggests; you decide.
 - In auto mode your own words are the yes: "add a cart, commit and push" ends with the push. If you said nothing about it, this is the one question left. When the work is waiting, just type `commit and push`. "Commit it" or "merge to main" without a word about pushing stays on your computer.
 - If a task was still open, its half-written code is kept, and trio says where.
 
-A run uses about 11 turns for planning, 2 or more per task, and 2 for the final review. `/council light` saves 4. For small things use `/solo` or `@name`.
+A run uses about 13 turns for planning, 2 or more per task, and 2 for the final review. `/council light` saves 4. For small things use `/solo` or `@name`. Git work on your own files, such as "commit this and push it" or "put it on a new branch", is done at once, without a plan or a review.
 
 ## If something is wrong
 

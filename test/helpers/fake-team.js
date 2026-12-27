@@ -21,10 +21,11 @@ export class FakeAgent {
     this.log.push({ vendor: this.vendor, label: o.label, access: o.access, prompt: o.prompt, session: o.session, cwd: o.cwd, model: o.model, effort: o.effort });
     await new Promise((r) => setTimeout(r, 5));
     if (o.signal?.aborted) { const { StoppedError } = await import('../../dist/agents/base.js'); throw new StoppedError(); }
+    const id = o.session ?? `${this.vendor}-${++this.n}`; o.onSession?.(id); // real programs tell the name of the conversation at the start
     const r = await this.brain(this.vendor, o, this.log);
     const out = typeof r === 'string' ? { text: r } : r;
     o.onMessage?.(out.text); // real programs report each message as it is written
-    return { session: o.session ?? `${this.vendor}-${++this.n}`, ...out };
+    return { session: id, ...out };
   }
   async models() { return []; }
   async auth() { return { installed: true, signedIn: true, subscription: true }; }

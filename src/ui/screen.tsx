@@ -1,12 +1,13 @@
 import { render } from 'ink';
 import { History, when } from '../core/history.js';
 import { news } from '../agents/programs.js';
+import { tidy } from '../core/images.js';
 import { killAll } from '../core/proc.js';
 import { NAMES, VENDORS, type TrioEvent, type Vendor } from '../core/types.js';
 import { VERSION } from '../core/version.js';
 import type { Team } from '../engine/team.js';
 import { App } from './app.js';
-import type { Ctx } from './commands.js';
+import { guide, type Ctx } from './commands.js';
 import type { Store } from './store.js';
 
 export interface ScreenOptions { team: Team; store: Store; root: string; yolo: boolean; continueLast: boolean; login: (v?: Vendor) => Promise<void> }
@@ -25,7 +26,7 @@ export async function screen({ team, store, root, yolo, continueLast, login }: S
   if (team.gate.mode === 'yolo') store.add({ t: 'notice', level: 'warn', text: 'Nothing will ask you before it happens. Use this only in a folder you can afford to lose.' }, false);
 
   // Every chat is saved, and is the team's shared memory.
-  team.onItsOwn = true;
+  team.onItsOwn = true; team.guide = guide(); tidy();
   const last = History.list(root)[0];
   let chat = new History(root);
   store.saved = (e) => chat.add(e);

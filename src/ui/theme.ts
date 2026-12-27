@@ -137,6 +137,8 @@ export function paint(t: Tone, text: string, bold = false): string {
 const rich = process.platform !== 'win32' || Boolean(process.env.WT_SESSION ?? process.env.TERM_PROGRAM ?? process.env.ConEmuPID);
 /** A dot on the ground, on its way, and at the top of its jump. */
 export const HOP = rich ? ['.', '•', '˙'] as const : ['.', 'o', "'"] as const;
+/** The faces of the three: awake, blinking, glad and asleep. All the same width. */
+export const FACE = rich ? { open: '(•‿•)', blink: '(-‿-)', glad: '(^‿^)', sleep: '(-_-)' } as const : { open: '(o_o)', blink: '(-_-)', glad: '(^_^)', sleep: '(-.-)' } as const;
 export const SIGN = { down: '↓', on: '●', off: '○', dot: '·', caution: '!', warning: '▲', bar: '▌', ...(rich ? { ok: '✓', no: '✗', now: '▸', point: '❯' } : { ok: '√', no: 'x', now: '►', point: '>' }) };
 
 export const cut = (s: string, n: number): string => (s.length > n ? `${s.slice(0, Math.max(0, n - 1))}…` : s);

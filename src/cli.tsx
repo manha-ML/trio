@@ -69,7 +69,6 @@ class PlainHost implements Host {
     if (body) console.log(recolour(body));
     if (c.some((x) => x.key === 'n' && /do nothing$/.test(x.label))) return 'n';
     if (q.includes('still not accepted')) return 's';
-    if (q.includes('not committed')) { console.log('Starting without your uncommitted changes.'); return 'g'; }
     if (this.yes) return c[0]!.key;
     throw new Error(`Needs your answer: ${q}\nAdd --yes to accept, or open trio.`);
   }
@@ -77,7 +76,7 @@ class PlainHost implements Host {
 }
 function plain(e: TrioEvent): void {
   if (e.t === 'phase') console.log(`\n== ${e.title}${e.detail ? ` (${e.detail})` : ''}`);
-  else if (e.t === 'msg') console.log(`\n[${e.who === 'trio' ? 'trio' : NAMES[e.who as Vendor]}${e.role ? ` ${e.role}` : ''}]\n${recolour(e.text)}`);
+  else if (e.t === 'msg') console.log(`\n[${e.who === 'trio' ? 'TRIO' : `${NAMES[e.who as Vendor]}${e.role ? ` ${e.role}` : ''}`}]\n${recolour(e.text)}`);
   else if (e.t === 'notice') console.log(`${{ info: '-', ok: 'OK', warn: '!', error: 'ERROR' }[e.level]} ${recolour(e.text)}`);
 }
 

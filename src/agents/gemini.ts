@@ -1,5 +1,6 @@
 import { compare, whole } from '../core/change.js';
 import { tmpdir } from 'node:os';
+import { base64, caption, pictures } from '../core/images.js';
 import { run, TOO_LATE, which } from '../core/proc.js';
 import { VERSION } from '../core/version.js';
 import type { ActionKind, AuthState, ModelInfo, QuotaLine } from '../core/types.js';
@@ -24,6 +25,7 @@ export class GeminiAgent extends Agent {
   private live = new Map<string, Live>();
   private sessions = new Map<string, Session>();
   private canResume = false;
+  private canSee = false;
 
   readonly line = new Connection(
     () => new Rpc(this.command[0]!, this.command.length > 1 ? this.command.slice(1) : ['acp'], tmpdir(), this.env, {
@@ -31,8 +33,8 @@ export class GeminiAgent extends Agent {
       onRequest: (m, p) => this.request(m, p),
       onExit: () => { this.sessions.clear(); },
     }),
-    (rpc, ms) => rpc.call<{ agentCapabilities?: { sessionCapabilities?: { resume?: unknown } } }>('initialize', { protocolVersion: 1, clientInfo: { name: 'trio', title: 'Trio', version: VERSION }, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } }, ms)
-      .then((r) => { this.canResume = Boolean(r.agentCapabilities?.sessionCapabilities?.resume); }));
+    (rpc, ms) => rpc.call<{ agentCapabilities?: { promptCapabilities?: { image?: boolean }; sessionCapabilities?: { resume?: unknown } } }>('initialize', { protocolVersion: 1, clientInfo: { name: 'trio', title: 'Trio', version: VERSION }, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } }, ms)
+      .then((r) => { this.canResume = Boolean(r.agentCapabilities?.sessionCapabilities?.resume); this.canSee = Boolean(r.agentCapabilities?.promptCapabilities?.image); }));
   /** A program that stopped answering is closed, unless it is still working on something else. */
   private lost(e: unknown): void { if (e instanceof NoAnswer && !this.live.size) this.dispose(); }
 
@@ -73,6 +75,7 @@ export class GeminiAgent extends Agent {
     try {
       const rpc = await orStopped(this.line.get(), o.signal);
       const s = await orStopped(this.open(rpc, o.cwd, o.session), o.signal);
+      o.onSession?.(s.id);
       // Always its strictest writing mode, so every action comes to trio's gate. trio's own mode decides.
       await this.set(rpc, s, 'mode', o.access === 'read' ? 'plan' : 'default');
       if (o.model && !(await this.set(rpc, s, 'model', o.model))) throw new Error(`Gemini does not offer the model "${o.model}" on your account. Use /model gemini to see the list.`);
@@ -83,7 +86,7 @@ export class GeminiAgent extends Agent {
       const stopped = new Promise<never>((_, no) => { stop = () => { rpc.notify('session/cancel', { sessionId: s.id }); no(new StoppedError()); }; });
       o.signal?.addEventListener('abort', stop);
       try {
-        const r = await Promise.race([rpc.call<{ stopReason: string }>('session/prompt', { sessionId: s.id, prompt: [{ type: 'text', text: o.prompt }] }, 0), stopped]);
+        const r = await Promise.race([rpc.call<{ stopReason: string }>('session/prompt', { sessionId: s.id, prompt: [{ type: 'text', text: o.prompt }, ...pictures(o.prompt).flatMap((x) => [{ type: 'text', text: caption(x) }, ...(this.canSee ? [{ type: 'image', mimeType: x.type, data: base64(x) }] : [])])] }, 0), stopped]);
         if (r.stopReason === 'cancelled') throw new StoppedError();
         if (r.stopReason !== 'end_turn') throw new Error(`Gemini stopped early: ${r.stopReason}`);
         const n = written(r as Json); if (n !== null) o.onTokens?.(n);

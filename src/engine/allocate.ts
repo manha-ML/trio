@@ -15,8 +15,8 @@ export function ranked(who: Vendor[], kind: string, scores: Scores, about: strin
 const WEIGHT = { S: 1, M: 2, L: 4 } as const;
 
 /**
- * Who does what. A formula, not the manager's opinion, so the manager cannot favour itself:
- * 50% how sure each AI is, 35% its real results on this kind of work, 15% keeping the load fair.
+ * Who does what, by a formula that knows no favourites: 50% how sure each AI is, 35% its real results on this kind of work,
+ * 15% keeping the load fair. The manager starts from this and has to say why for each task. Without its decision this counts.
  */
 export function allocate(tasks: Task[], signoffs: Partial<Record<Vendor, SignOff>>, team: Vendor[], scores: Scores): TaskState[] {
   const load = new Map<Vendor, number>(team.map((v) => [v, 0]));
@@ -38,15 +38,19 @@ export function allocate(tasks: Task[], signoffs: Partial<Record<Vendor, SignOff
     const n = scores.get(w.v, t.kind).tasks;
     out.push({ id: t.id, owner: w.v, reviewer: null, status: 'waiting', round: 0, why: `${w.bid ? `bid ${w.bid.confidence}/5${w.bid.reason ? `: ${w.bid.reason}` : ''}` : 'no bid'}${n ? `; ${Math.round(w.record * 100)}% on ${n} past ${t.kind} task${n > 1 ? 's' : ''}` : ''}` });
   }
-  // Reviews are shared out evenly, and nobody reviews their own work.
+  return shareReviews(tasks.map((t) => out.find((s) => s.id === t.id)!), out, team);
+}
+/** Reviews are shared out evenly, and nobody reviews their own work. */
+export function shareReviews(all: TaskState[], order: TaskState[], team: Vendor[]): TaskState[] {
   const reviews = new Map<Vendor, number>(team.map((v) => [v, 0]));
-  for (const s of out) {
+  for (const s of order) {
+    s.reviewer = null;
     // On a tie, take the next AI in the circle, so three tasks get three different reviewers.
     const away = (v: Vendor): number => (team.indexOf(v) - team.indexOf(s.owner) + team.length) % team.length;
     const pick = team.filter((v) => v !== s.owner).sort((a, b) => reviews.get(a)! - reviews.get(b)! || away(a) - away(b))[0];
     if (pick) { s.reviewer = pick; reviews.set(pick, reviews.get(pick)! + 1); }
   }
-  return tasks.map((t) => out.find((s) => s.id === t.id)!);
+  return all;
 }
 
 /** Two tasks clash if one's files are the other's, or sit inside the other's folder. */

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { HOME, writeJson } from '../core/config.js';
+import { base64, caption, pictures } from '../core/images.js';
 import { killTree, onLines, run, start, TOO_LATE, which } from '../core/proc.js';
 import type { ActionKind, AuthState, ModelInfo, QuotaLine } from '../core/types.js';
 import { Agent, short, StoppedError, toError, type TurnOpts, type TurnResult } from './base.js';
@@ -52,7 +53,7 @@ export class ClaudeAgent extends Agent {
       const now = new Map<string, number>(); let out = 0;
       onLines(p.stdout, (line) => {
         let m: Msg; try { m = JSON.parse(line) as Msg; } catch { return; }
-        if (typeof m.session_id === 'string') session = m.session_id;
+        if (typeof m.session_id === 'string' && session !== m.session_id) { session = m.session_id; o.onSession?.(session); }
         if (m.type === 'control_request') void this.answer(m, o, send);
         else if (m.type === 'rate_limit_event') { const i = this.noteLimit(m.rate_limit_info as Json); if (i) until = i; }
         else if (m.type === 'stream_event') {
@@ -81,7 +82,7 @@ export class ClaudeAgent extends Agent {
       p.on('error', (e) => settle(() => reject(new Error(`Could not start claude: ${e.message}`))));
       p.on('close', (c) => settle(() => reject(toError(stderr.trim() || `claude exited with code ${c ?? '?'} before finishing`))));
       send({ type: 'control_request', request_id: randomUUID(), request: { subtype: 'initialize' } });
-      send({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: o.prompt }] } });
+      send({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: o.prompt }, ...pictures(o.prompt).flatMap((x) => [{ type: 'text', text: caption(x) }, { type: 'image', source: { type: 'base64', media_type: x.type, data: base64(x) } }])] } });
     });
   }
 

@@ -9,15 +9,16 @@ import { CodexAgent } from '../agents/codex.js';
 import { GeminiAgent } from '../agents/gemini.js';
 import { serious, stops } from '../core/auto.js';
 import { HOME, loadAllowed, loadProject, projectDir, readJson, saveAllowed, saveConfig, saveProject, writeJson, type Config, type ProjectConfig } from '../core/config.js';
-import { ASIDE, Gate, TALK } from '../core/gate.js';
+import { Gate, TALK } from '../core/gate.js';
 import { shown } from '../core/reach.js';
 import { Git } from '../core/git.js';
 import { lock } from '../core/lock.js';
 import { run as exec, which } from '../core/proc.js';
 import { keyless, redact } from '../core/redact.js';
+import { MIND } from '../core/tally.js';
 import { Scores } from '../core/scores.js';
 import { NAMES, PROGRAM, VENDORS, type Access, type AuthState, type Choice, type Host, type Mode, type ModelInfo, type Seat, type TrioEvent, type Vendor } from '../core/types.js';
-import { allocate, clash, ranked } from './allocate.js';
+import { allocate, clash, ranked, shareReviews } from './allocate.js';
 import { clean } from '../core/change.js';
 import { forbidden, freshName, land, leaks, look, ORDER, type How, type Last } from './finish.js';
 import { against, branchIn, newBranch, onlyWish, wish } from './wish.js';
@@ -26,12 +27,19 @@ import * as P from './prompts.js';
 import * as S from './schemas.js';
 import type { Plan, Run, Task, TaskState, Work } from './schemas.js';
 
-export interface Active { vendor: Vendor; label: string; since: number; last: string; /** what it wrote in this turn so far */ tokens?: number }
+export interface Active { vendor: Vendor; label: string; since: number; last: string; /** interrupts only this step, for a message that cannot wait */ cut?: AbortController; /** what it wrote in this turn so far */ tokens?: number }
 /** What one AI did since this work began: how long it was working, and how many tokens it wrote. */
 interface Used { ms: number; tokens: number; /** turns that run now */ on: number; since: number }
-interface TurnReq { label: string; prompt: string; cwd: string; access: Access; session?: string | undefined; show?: boolean }
+/** Something you wrote while they worked, and who was given it. */
+interface Mail { text: string; at: number; has: Vendor[]; /** TRIO looks at it first, because it is a question */ reading?: boolean }
+/** You sent a message that could not wait. */
+class CutError extends Error {}
+/** Is this message of yours in that text for an AI? */
+const holds = (prompt: string, text: string): boolean => prompt.includes(`- ${text}`) || prompt.includes(`\n${text}\n`);
+interface TurnReq { label: string; prompt: string; cwd: string; access: Access; session?: string | undefined; show?: boolean; stop?: AbortSignal; /** may be interrupted for a message of yours */ cut?: boolean; onSession?: (id: string) => void }
 interface Check { cmd: string; ok: boolean; tail: string }
 const ASKED = 'You asked for a change.';
+const pause = (ms: number): Promise<void> => new Promise((r) => { setTimeout(r, ms); });
 /** Which AI an error came from, so a message on screen can always name it. */
 const whose = new WeakMap<Error, Vendor>();
 export const blame = (e: Error): string => { const v = whose.get(e); return v && !e.message.includes(NAMES[v]) ? `${NAMES[v]}: ${e.message}` : e.message; };
@@ -135,13 +143,13 @@ export class Team extends EventEmitter {
   private worker(v: Vendor): Seat { const m = this.cfg.members[v]; return { vendor: v, ...(m.model ? { model: m.model } : {}), ...(m.effort ? { effort: m.effort } : {}) }; }
   /** The best one for this work by real results, never by its place in a list. */
   private best(who: Vendor[], kind: string, about: string): Vendor | undefined { return ranked(who, kind, this.scores, about)[0]; }
-  /** Who builds this task, and with what. A model you set always counts. When you left it open, the AI named its best one for this task. */
+  /** Who builds this task, and with what. A model you set always counts. When you left it open, it is the one the manager chose for this task, or else the one the AI named itself. */
   private builder(run: Run, s: TaskState): Seat {
-    const seat = this.worker(s.owner), bid = run.signoffs[s.owner]?.bids.find((b) => b.task === s.id), want = bid?.model?.toLowerCase();
+    const seat = this.worker(s.owner), bid = run.signoffs[s.owner]?.bids.find((b) => b.task === s.id), from = s.pick?.who === s.owner && s.pick.model ? s.pick : bid, want = from?.model;
     if (seat.model || !want || s.usual === s.owner) return seat;
-    const m = this.lists.get(s.owner)?.find((x) => x.id !== 'default' && (x.id.toLowerCase() === want || x.name.toLowerCase() === want));
+    const m = S.modelIn(this.lists.get(s.owner) ?? [], want);
     if (!m) return seat;
-    const effort = [seat.effort, bid!.effort?.toLowerCase()].find((e) => e && m.efforts.includes(e));
+    const effort = [seat.effort, from!.effort?.toLowerCase()].find((e) => e && m.efforts.includes(e));
     return { vendor: s.owner, model: m.id, ...(effort ? { effort } : {}) };
   }
   /** The live list of an AI's own models, with its real results, for it to choose from. Empty when you chose the model yourself. */
@@ -166,26 +174,30 @@ export class Team extends EventEmitter {
   // ---------- one turn with one AI ----------
   /** When the work you see now began. */
   began = 0;
-  private uses = new Map<Vendor, Used>();
-  private useOf(v: Vendor): Used { const u = this.uses.get(v) ?? { ms: 0, tokens: 0, on: 0, since: 0 }; this.uses.set(v, u); return u; }
+  private uses = new Map<Vendor | 'trio', Used>();
+  private useOf(v: Vendor | 'trio'): Used { const u = this.uses.get(v) ?? { ms: 0, tokens: 0, on: 0, since: 0 }; this.uses.set(v, u); return u; }
   /** How long each AI worked since then, and what it wrote. Two tasks at the same time count as one stretch of time. */
   spending(): { vendor: Vendor; ms: number; tokens: number }[] { return VENDORS.flatMap((vendor) => { const u = this.uses.get(vendor); return u ? [{ vendor, ms: u.ms + (u.on ? Date.now() - u.since : 0), tokens: u.tokens }] : []; }); }
+  /** What TRIO's own thinking took since then. */
+  thought(): { ms: number; tokens: number } | null { const u = this.uses.get('trio'); return u ? { ms: u.ms + (u.on ? Date.now() - u.since : 0), tokens: u.tokens } : null; }
   private async turn(seat: Seat, r: TurnReq): Promise<TurnResult> {
+    // TRIO's own thoughts are a help on the side: when one fails, no AI counts as broken and nothing is printed.
+    const mind = r.label === MIND;
     const key = `${seat.vendor}:${++this.seq}`;
-    const a: Active = { vendor: seat.vendor, label: r.label, since: Date.now(), last: 'starting' };
-    this.active.set(key, a); this.emit('event', { t: 'tick' });
-    const used = this.useOf(seat.vendor); if (!used.on++) used.since = a.since;
+    const a: Active = { vendor: seat.vendor, label: r.label, since: Date.now(), last: 'starting', ...(r.cut ? { cut: new AbortController() } : {}) };
+    this.active.set(key, a); this.handed(seat.vendor, r.prompt); this.emit('event', { t: 'tick' });
+    const used = this.useOf(mind ? 'trio' : seat.vendor); if (!used.on++) used.since = a.since;
     if (this.run) this.run.turns++;
     // Counts working time only: not while a question waits for you, and not while the laptop sleeps.
     const limit = new AbortController(), timeout = limit.signal;
     let spent = 0;
     const meter = setInterval(() => { if (!this.gate.waiting(seat.vendor, r.label) && (spent += 5) > this.cfg.turnMinutes * 60) limit.abort(); }, 5000);
-    const signal = this.abort ? AbortSignal.any([this.abort.signal, timeout]) : timeout;
+    const signal = AbortSignal.any([timeout, ...(this.abort ? [this.abort.signal] : []), ...(r.stop ? [r.stop] : []), ...(a.cut ? [a.cut.signal] : [])]);
     const o: TurnOpts = {
       ...r, model: seat.model, effort: seat.effort, signal,
       onText: () => { a.last = 'writing'; this.emit('event', { t: 'tick' }); },
       onTokens: (n) => { used.tokens += Math.max(0, n - (a.tokens ?? 0)); a.tokens = Math.max(n, a.tokens ?? 0); this.emit('event', { t: 'tick' }); },
-      onTool: (t, edit) => { a.last = t; if (edit) this.emit('event', { t: 'tick' }); else this.send({ t: 'tool', who: seat.vendor, label: r.label, text: t }); },
+      onTool: (t, edit) => { a.last = t; if (edit || mind) this.emit('event', { t: 'tick' }); else this.send({ t: 'tool', who: seat.vendor, label: r.label, text: t }); },
       onChange: (all, t) => {
         if (!all.length) { this.send({ t: 'tool', who: seat.vendor, label: r.label, text: t }); return; }
         for (const path of new Set(all.map((c) => c.path))) this.send({ t: 'code', who: seat.vendor, label: r.label, changes: all.filter((c) => c.path === path).map((c) => ({ ...c, path: shown(r.cwd, path), ...(forbidden(path) ? { lines: [], hidden: true } : { lines: clean(c.lines) }) })) });
@@ -196,6 +208,8 @@ export class Team extends EventEmitter {
     try { const done = await this.agents[seat.vendor].turn(o); this.trouble.delete(seat.vendor); line(); return done; }
     catch (e) {
       if (e instanceof Error) whose.set(e, seat.vendor);
+      if (mind) { line((e as Error).message || String(e)); throw e; }
+      if (a.cut?.signal.aborted && !this.abort?.signal.aborted && !limit.signal.aborted) { line('interrupted for a message'); throw new CutError(); }
       if (!(e instanceof StoppedError && this.abort?.signal.aborted)) { const said = (e as Error).message || String(e); this.trouble.set(seat.vendor, `"${r.label}": ${short(e instanceof StoppedError ? 'it was stopped' : said, 500)}`); line(said); }
       if (e instanceof StoppedError && timeout.aborted && !this.abort?.signal.aborted) throw new Error(`${NAMES[seat.vendor]} took longer than ${this.cfg.turnMinutes} minutes on ${r.label} and was stopped`);
       if (e instanceof LimitError) {
@@ -219,16 +233,139 @@ export class Team extends EventEmitter {
   /** Everything the user starts goes through here, so /stop always works and errors never crash the app. */
   async start(job: () => Promise<void>): Promise<void> {
     if (this.abort) { this.note('warn', 'The team is still working. Type a note for them, or /stop first.'); return; }
-    this.abort = new AbortController(); this.began = Date.now(); this.uses.clear();
+    this.abort = new AbortController(); this.began = Date.now(); this.uses.clear(); this.job = null;
+    let stopped = false;
     try { await this.everyoneChecked(); await job(); }
     catch (e) {
-      if (e instanceof StoppedError || this.abort.signal.aborted) this.note('info', this.run?.status === 'building' ? 'Stopped. Nothing is lost: /resume continues.' : 'Stopped.');
+      stopped = e instanceof StoppedError || this.abort.signal.aborted;
+      if (stopped && this.jump) this.note('info', 'Stopped for your message.');
+      else if (stopped) this.note('info', this.run?.status === 'building' ? 'Stopped. Nothing is lost: /resume continues.' : 'Stopped.');
       else if (e instanceof PausedError) this.note('warn', e.message);
-      else this.note('error', blame(e as Error));
-    } finally { this.abort = null; this.active.clear(); for (const give of this.held.splice(0)) give(); this.emit('event', { t: 'tick' }); }
+      else {
+        const x = e as Error, by = whose.get(x), on = this.job as Run | null; this.note('error', blame(x));
+        // Plan limits and sign-ins say already what to do. This is for what a program or git throws at you.
+        if (!(x instanceof LimitError || x instanceof AuthError) && (by || /^git .+ failed: /.test(x.message))) await this.explain(blame(x), on ? `the team worked on "${on.plan?.title ?? short(on.goal, 200)}"` : 'the user had just sent a message or a command', by);
+      }
+    } finally { this.abort = null; this.job = null; this.mail = []; this.active.clear(); for (const give of this.held.splice(0)) give(); this.emit('event', { t: 'tick' }); }
+    if (stopped && !this.jump && this.queue.length) this.note('warn', `Not sent, because you stopped: ${this.queue.splice(0).map((x) => `"${short(x.text, 60)}"`).join(', ')}. The up arrow brings it back.`);
+    this.jump = false; const next = this.queue.shift();
+    if (next) { this.note('info', `Now your message: "${short(next.text, 80)}"`); await this.start(next.go); }
   }
   stop(): void { this.abort?.abort(); }
-  addNote(text: string): void { if (!this.run) return; this.run.notes.push(this.withoutKeys(text)); this.save(); this.note('info', 'Noted. Everyone sees it from their next step.'); }
+
+  // ---------- what you write while they work ----------
+  /** The run that is being worked on right now. Not the last one you had, which may be long over. */
+  private job: Run | null = null;
+  private queue: { text: string; go: () => Promise<void> }[] = [];
+  /** You want the waiting message now, so what runs is stopped for it. */
+  private jump = false;
+  private mail: Mail[] = [];
+  private hearing = new Set<Promise<void>>();
+  private get open(): boolean { return this.job !== null && ['planning', 'planned', 'building'].includes(this.job.status); }
+  /** Takes what you wrote while someone works. The team gets it, or it waits and "go" runs right after this. Nothing is dropped. */
+  tell(text: string, go: () => Promise<void>): void {
+    if (this.open && /\?[\s)"']*$/.test(text) && this.cfg.trio) { const p = this.hear(this.job!, text).finally(() => { this.hearing.delete(p); }); this.hearing.add(p); return; }
+    if (this.open) { this.addNote(text); return; }
+    this.queue.push({ text, go });
+    this.note('info', this.queue.length > 1 ? `Got it. It is number ${this.queue.length} in line and starts by itself.` : 'Got it. It starts by itself as soon as this is done.');
+  }
+  /** A question while the team works: TRIO answers at once. The team only gets it when there is something in it for them, or when TRIO cannot tell. */
+  private async hear(run: Run, text: string): Promise<void> {
+    const clean = this.withoutKeys(text), m: Mail = { text: clean, at: Date.now(), has: [], reading: true }; this.mail.push(m); this.emit('event', { t: 'tick' });
+    const r = await this.think((seat) => P.heard(seat, clean, this.situation()), S.Heard);
+    this.mail = this.mail.filter((x) => x !== m);
+    if (r?.reply.trim()) this.speak(r.reply);
+    if (r?.reply.trim() && !r.pass) this.emit('event', { t: 'tick' });
+    else if (this.job === run && this.open) this.addNote(text);
+    else this.note('warn', `Not given to the team, because it had stopped: "${short(clean, 60)}". The up arrow brings it back.`);
+  }
+  addNote(text: string): void {
+    const run = this.job ?? this.run; if (!run) return;
+    const clean = this.withoutKeys(text), busy = [...new Set(run.tasks.filter((s) => ['working', 'checking', 'reviewing'].includes(s.status)).map((s) => `${NAMES[s.owner]} (${s.id})`))];
+    run.notes.push(clean); this.save(); this.mail.push({ text: clean, at: Date.now(), has: [] });
+    this.note('info', `Got it. ${onlyWish(clean) ? 'trio does that itself at the end, after the review.' : busy.length ? `${busy.join(' and ')} get${busy.length > 1 ? '' : 's'} it right after the current step, before the work is accepted.` : 'Everyone gets it with their next step.'}`);
+  }
+  /** Is something waiting for the end of what runs now? */
+  queued(): boolean { return this.queue.length > 0; }
+  /** The up arrow: your last message comes back to you, as long as nobody has it. */
+  takeBack(): string | null {
+    const last = this.queue.pop(); if (last) { this.emit('event', { t: 'tick' }); return last.text; }
+    if (!this.canTakeBack()) return null;
+    this.job!.notes.pop(); const m = this.mail.pop()!; this.save(); this.emit('event', { t: 'tick' }); return m.text;
+  }
+  /** Has nobody seen your last message yet? */
+  canTakeBack(): boolean {
+    if (this.queue.length) return true;
+    const run = this.job, m = this.mail.at(-1), i = run && m && !m.reading && !m.has.length ? run.notes.lastIndexOf(m.text) : -1;
+    return i >= 0 && i === run!.notes.length - 1 && i >= Math.max(run!.heard ?? 0, ...run!.tasks.map((t) => t.told ?? 0));
+  }
+  /** Is there a message that somebody could get sooner? */
+  canSendNow(): boolean { return this.queue.length > 0 || this.mail.some((m) => !m.reading && !onlyWish(m.text)); }
+  /** Ctrl+S: what you wrote goes out now. Whoever builds is interrupted, reads it and goes on. An answer that is being written stops for it. */
+  sendNow(): boolean {
+    if (this.queue.length) { if (this.open) return false; this.jump = true; this.abort?.abort(); return true; }
+    const all = this.mail.filter((m) => !m.reading), late = all.filter((m) => !onlyWish(m.text)); if (!all.length) return false;
+    if (!late.length) { this.note('info', 'trio does that itself at the end, so nobody has to stop for it.'); return true; }
+    const who = [...this.active.values()].filter((a) => a.cut && !a.cut.signal.aborted && late.some((m) => !m.has.includes(a.vendor)));
+    for (const a of who) a.cut!.abort();
+    this.note('info', who.length ? `${who.map((a) => NAMES[a.vendor]).join(' and ')} stop${who.length > 1 ? '' : 's'} for a moment to read it.` : 'Nobody is building at this moment, so it goes out with the next step.');
+    return true;
+  }
+  /** Your messages that are still on their way, and where they are. */
+  mailbox(): { text: string; state: string }[] {
+    return [...this.mail.map((m) => { const on = this.missing(m); return { text: m.text, state: m.reading ? 'TRIO is reading it' : onlyWish(m.text) ? 'trio does that itself at the end' : [...(m.has.length ? [`${m.has.map((v) => NAMES[v]).join(' and ')} ${m.has.length > 1 ? 'have' : 'has'} it`] : []), on.length ? `${on.map((v) => NAMES[v]).join(' and ')} get${on.length > 1 ? '' : 's'} it after this step` : 'goes out with the next step'].join(', ') }; }),
+      ...this.queue.map((x) => ({ text: x.text, state: 'starts when this is done' }))];
+  }
+  /** Who is in the middle of a step that began before your message. */
+  private missing(m: Mail): Vendor[] { return [...new Set([...this.active.values()].filter((a) => a.since <= m.at && !m.has.includes(a.vendor) && ![TALK, MIND].includes(a.label)).map((a) => a.vendor))]; }
+  /** An AI is given this text now. Is something in it that you wrote meanwhile? */
+  private handed(v: Vendor, prompt: string): void {
+    for (const m of this.mail) if (!m.reading && !m.has.includes(v) && holds(prompt, m.text)) { m.has.push(v); this.note('ok', `${NAMES[v]} has your message: "${short(m.text, 80)}"`); }
+    this.mail = this.mail.filter((m) => !m.has.length || this.missing(m).length > 0);
+  }
+
+  // ---------- TRIO's own mind ----------
+  /** What you can type, for TRIO's answers. The screen fills it in. */
+  guide = '';
+  /** After an interruption a program needs a moment to put its conversation away. */
+  cutMs = 1500;
+  /** How long the work may wait for a thought of TRIO. */
+  thinkMs = 25_000;
+  /** Whose model TRIO thinks with: your advisor, or your manager when there is none. Lightly, so it is quick. */
+  thinker(not?: Vendor): Seat | null {
+    const ok = this.available().filter((v) => v !== not), s = [this.cfg.advisor, this.cfg.manager].find((x) => x && ok.includes(x.vendor)) ?? (ok[0] ? this.worker(ok[0]) : null);
+    if (!s) return null;
+    const list = this.lists.get(s.vendor) ?? [], efforts = (s.model ? S.modelIn(list, s.model) : list.find((m) => m.isDefault) ?? list.find((m) => m.id === 'default'))?.efforts ?? [];
+    return { ...s, ...(efforts.includes('low') ? { effort: 'low' } : {}) };
+  }
+  /** One short thought. Null when it is switched off, fails or takes too long, and then everything goes on as without it. */
+  private async think<T extends z.ZodType>(prompt: (seat: string) => string, schema: T, not?: Vendor, cwd = this.root): Promise<z.infer<T> | null> {
+    const seat = this.cfg.trio ? this.thinker(not) : null; if (!seat) return null;
+    const stop = new AbortController(); let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<null>((r) => { timer = setTimeout(() => { stop.abort(); r(null); }, this.thinkMs); });
+    const said = this.json(seat, { label: MIND, prompt: redact(prompt(this.seat(seat))), cwd, access: 'read', stop: stop.signal }, schema).then((x) => x.value as z.infer<T>, () => null);
+    return Promise.race([said, late]).finally(() => clearTimeout(timer));
+  }
+  private speak(text: string): void { this.send({ t: 'msg', who: 'trio', role: MIND, text }); }
+  private explained = new Set<string>();
+  /** What an error means, and what you can do. The error itself is on screen already, and each one is explained once. */
+  private async explain(error: string, doing: string, not?: Vendor): Promise<void> {
+    if (this.explained.has(error)) return; this.explained.add(error);
+    const r = await this.think((seat) => P.explain(seat, error.slice(0, 4000), doing, this.guide), S.Explained, not);
+    if (r) this.speak(`${r.what}${r.fix.length ? `\n\n${r.fix.slice(0, 3).map((x) => `- ${x}`).join('\n')}` : ''}`);
+  }
+  /** What goes on, in words. */
+  private situation(): string {
+    const run = this.abort ? this.job : null, ready = !run && this.run?.status === 'ready' ? this.run : null, who = (s: Seat | null): string => (s ? this.seat(s) : 'nobody');
+    return redact([
+      run ? `The team works on: ${short(run.goal, 2000)}` : ready ? `Finished and reviewed, waits for the user's yes to commit it (/finish): ${ready.plan?.title ?? short(ready.goal, 200)}` : this.abort ? 'One AI is answering or working for the user.' : 'Nothing is running.',
+      ...(run?.tasks ?? []).map((s) => `- ${s.id} ${run!.plan?.tasks.find((t) => t.id === s.id)?.title ?? ''}: ${s.status}, ${NAMES[s.owner]}`),
+      ...(this.active.size ? [`Right now: ${[...this.active.values()].filter((a) => a.label !== MIND).map((a) => `${NAMES[a.vendor]} ${a.label}: ${a.last}, since ${Math.round((Date.now() - a.since) / 1000)} s`).join('; ')}`] : []),
+      `Manager: ${who(this.cfg.manager)}. Advisor: ${who(this.cfg.advisor)}. Mode: ${this.gate.mode}.`, ...VENDORS.map((v) => `${NAMES[v]}: ${this.available().includes(v) ? 'ready' : this.problem(v) || 'not ready'}`),
+    ].join('\n')).slice(0, 6000);
+  }
+  /** What you wrote that nobody who builds has seen yet. "Commit it" and the like is for the last question. */
+  private unheard(run: Run): string[] { return run.tasks.some((t) => t.told !== undefined) ? run.notes.slice(Math.max(run.heard ?? 0, ...run.tasks.map((t) => t.told ?? 0))).filter((n) => !onlyWish(n)) : []; }
 
   /** Plain message: the manager answers, or decides it needs one engineer or the whole team. */
   async message(text: string): Promise<void> {
@@ -238,25 +375,36 @@ export class Team extends EventEmitter {
       this.git ??= await this.findGit(); const late = this.git && w.main ? await this.late() : [], due = (r: Run): boolean => ends(r) || late.some((x) => x.id === r.id), old = this.run && due(this.run) ? [] : this.savedRuns().filter(due);
       if (this.git && this.run && due(this.run)) { const run = this.run = this.take(this.run); const name = to ?? (newBranch(text) ? await freshName(this.git, run) : null); if (name && !run.done) { run.branch = name; this.save(); } await this.offer(run, text); return; }
       if (this.git && old.length) { await this.reopen(old.length === 1 ? old[0]!.id : ''); return; }
+      // No work of the team is waiting, so it is about your own files. That needs no plan and no review.
+      await this.chat(this.manager().vendor, text, true); return;
     }
-    const m = this.manager();
+    const m = this.manager(), waiting = this.run?.status === 'ready' ? this.run : null;
     const r = await this.remembering(m.vendor, text, async (session, missed) => {
-      const x = await this.json(m, { label: 'manager', prompt: missed + P.route(text, this.ruleFiles()), cwd: this.root, access: 'read', session }, S.Route,
-        (v) => v.route === 'answer' ? (v.reply.trim() ? [] : ['"reply" is empty.']) : v.brief.trim() ? [] : ['"brief" is empty.']);
+      const x = await this.json(m, { label: 'manager', prompt: missed + P.route(text, this.ruleFiles(), waiting ? (waiting.plan?.title ?? short(waiting.goal, 70)).replace(/"/g, "'") : ''), cwd: this.root, access: 'read', session }, S.Route,
+        (v) => v.route === 'direct' ? [] : v.route === 'finish' ? (waiting ? [] : ['No finished work is waiting, so "finish" is not possible. Use "direct".']) : v.route === 'answer' ? (v.reply.trim() ? [] : ['"reply" is empty.']) : v.brief.trim() ? [] : ['"brief" is empty.']);
       return { session: x.turn.session, out: x.value };
     });
     if (r.reply.trim()) this.send({ t: 'msg', who: m.vendor, role: 'manager', text: r.reply });
     this.caughtUp(m.vendor);
     if (r.route === 'answer') return;
+    if (r.route === 'finish') {
+      // An AI read this out of your words. So it only brings up the question; the yes is yours, in every mode.
+      this.git ??= await this.findGit(); const run = this.run = this.take(waiting!); if (!this.git) throw new Error('This folder is not a git project any more.');
+      if (r.new_branch && !run.done) { run.branch = await freshName(this.git, run); this.save(); }
+      await this.offer(run, text, true); return;
+    }
+    if (r.route === 'direct') { await this.chat(m.vendor, text, true); return; }
     this.note('info', `${r.route === 'team' ? 'Whole team' : 'One engineer, one reviewer'}: ${r.why || 'manager decision'}`);
     // The user's own words always travel with the brief, so nothing is lost in the manager's retelling.
     const goal = `${text}${ORDER}${r.brief}`;
     if (r.route === 'team') await this.team(goal); else await this.solo(goal, r.kind);
   }
-  async chat(v: Vendor, text: string): Promise<void> {
+  /** "now": something to do at once in your own folder, with commands, not only to talk about. */
+  async chat(v: Vendor, text: string, now = false): Promise<void> {
     if (!this.available().includes(v)) throw new Error(`${NAMES[v]} is not ready. See /status.`);
+    if (now && this.gate.mode === 'plan') { this.note('info', 'Plan mode only reads. Switch mode with Shift+Tab, then ask again.'); return; }
     await this.remembering(v, text, async (session, missed) => {
-      const r = await this.turn(this.worker(v), { label: 'chat', prompt: missed + P.chat(text, !session, this.ruleFiles()), cwd: this.root, access: this.gate.mode === 'plan' ? 'read' : 'write', session, show: true });
+      const r = await this.turn(this.worker(v), { label: 'chat', prompt: missed + (now ? P.direct(text, this.ruleFiles()) : P.chat(text, !session, this.ruleFiles())), cwd: this.root, access: this.gate.mode === 'plan' ? 'read' : 'write', session, show: true });
       return { session: r.session, out: null };
     });
     this.caughtUp(v);
@@ -300,12 +448,10 @@ export class Team extends EventEmitter {
     if (clean !== text) this.note('warn', 'There was a key or password in that text. It was left out, so it is not sent to the AIs or saved. Put it in your .env file yourself.');
     return clean;
   }
-  private async newRun(asked: string, solo: boolean): Promise<Run> {
-    const goal = this.withoutKeys(asked);
-    const git = await this.prepareGit();
-    const base = (await git.head())!;
-    const d = new Date();
-    this.run = { id: `${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}-${randomBytes(2).toString('hex')}`, goal, base, startBranch: await git.branch(), status: 'planning', solo, createdAt: d.toISOString(), proposals: {}, critiques: {}, plan: null, signoffs: {}, tasks: [], notes: [], turns: 0, brokenBefore: [] };
+  private async newRun(asked: string, solo: boolean): Promise<Run | null> {
+    const goal = this.withoutKeys(asked), git = await this.prepareGit(); if (!git) return null;
+    const d = new Date(), id = `${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}-${randomBytes(2).toString('hex')}`;
+    this.run = { id, goal, ...await this.startingPoint(git, id), startBranch: await git.branch(), status: 'planning', solo, createdAt: d.toISOString(), proposals: {}, critiques: {}, plan: null, signoffs: {}, tasks: [], notes: [], turns: 0, brokenBefore: [] };
     this.take(this.run); this.save();
     return this.run;
   }
@@ -330,17 +476,14 @@ export class Team extends EventEmitter {
   /** You sit at the screen. Then auto mode also starts a plan and merges a result by itself, when nobody has an objection. "trio run" has --merge for that. */
   onItsOwn = false;
   private aside = 0;
-  /** A question on the side, also while the team works. It only reads, disturbs nobody, and stays out of the chat the AIs share. */
-  async btw(question: string, who?: Vendor): Promise<{ who: Vendor; text: string }> {
-    if (who && !this.available().includes(who)) throw new Error(`${NAMES[who]} ${this.problem(who) || 'is not ready'}.`);
+  /** You ask TRIO, with @trio or /btw, also while the team works. It only reads and disturbs nobody. */
+  async btw(question: string): Promise<string> {
     if (this.aside >= 3) throw new Error('Three side questions are open already. Wait for one of them.');
+    const seat = this.thinker(); if (!seat) throw new Error(`No AI is ready, so TRIO cannot think right now. ${this.away() || 'Run /login to sign in.'}`);
     this.aside++;
     try {
-      const seat = who ? this.worker(who) : this.manager(), run = this.abort ? this.run : null;
-      const now = run ? `${short(run.goal, 2000)}\n${run.tasks.map((s) => `- ${s.id} ${run.plan?.tasks.find((t) => t.id === s.id)?.title ?? ''}: ${s.status}, ${NAMES[s.owner]}`).join('\n')}\nNow: ${[...this.active.values()].map((a) => `${NAMES[a.vendor]} ${a.label}: ${a.last}`).join('; ')}` : '';
       const said = this.memory ? redact(this.memory.since(Math.max(0, this.memory.length - 20))).slice(-6000) : '';
-      const r = await this.turn(seat, { label: ASIDE, prompt: P.btw(this.withoutKeys(question), redact(now).slice(0, 6000), said, this.ruleFiles()), cwd: this.root, access: 'read' });
-      return { who: seat.vendor, text: r.text };
+      return (await this.turn(seat, { label: MIND, prompt: redact(P.trio(this.seat(seat), this.withoutKeys(question), this.situation(), said, this.guide, this.ruleFiles())), cwd: this.root, access: 'read' })).text;
     } finally { this.aside--; this.emit('event', { t: 'tick' }); }
   }
   private talk: { about: string; who: Vendor; session: string } | null = null;
@@ -363,45 +506,59 @@ export class Team extends EventEmitter {
   private listen(g: Git): Git { g.onLeftOut = (f) => this.note('warn', `Left out of the commit, because it may hold secrets: ${f.join(', ')}`); return g; }
   private async findGit(): Promise<Git | null> { const g = await Git.find(this.root); if (g) await this.learnMain(g); return g && this.listen(g); }
   private async learnMain(g: Git): Promise<void> { this.mainName = (await g.mainBranch((await g.server(await g.branch()))?.name ?? null)) ?? 'main'; }
-  private async prepareGit(): Promise<Git> {
+  /** Null when you do not want git here. */
+  private async prepareGit(): Promise<Git | null> {
     let g = await Git.find(this.root);
     if (!g) {
-      if (await this.pick('This folder is not a git project. The team needs git to work in separate copies. Set it up?', [{ key: 'y', label: 'Yes, create it', best: true }, { key: 'n', label: 'No, cancel' }]) !== 'y') throw new StoppedError();
+      const a = await this.pick('This folder is not a git project. With git the team works in separate copies, and /undo can take its work back. Set it up?', [{ key: 'y', label: 'Yes, set it up. Nothing gets committed', best: true }, { key: 'n', label: 'No, one AI works right here, without copies, review and /undo' }]);
+      if (a !== 'y') return null;
       g = await Git.init(this.root);
     }
     this.git = this.listen(g); await this.learnMain(g);
-    if (!(await g.head())) {
-      const files = await g.dirty();
-      if (files.length && await this.pick('There is no first commit yet. Commit the current files so the team can start from them?', [{ key: 'y', label: 'Yes, commit them', best: true }, { key: 'n', label: 'No, cancel' }], files.slice(0, 12).join('\n')) !== 'y') throw new StoppedError();
-      if (!(await g.commitAll(g.root, 'First commit'))) await g.must(['-c', 'user.name=trio', '-c', 'user.email=trio@localhost', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '--no-verify', '-q', '-m', 'First commit']);
-    } else {
-      const d = await g.dirty();
-      if (d.length) {
-        const a = await this.pick(`You have ${d.length} change${d.length > 1 ? 's' : ''} that ${d.length > 1 ? 'are' : 'is'} not committed. The team starts from the last commit and would not see ${d.length > 1 ? 'them' : 'it'}.`, [{ key: 'c', label: 'Commit them now, then start', best: true }, { key: 'g', label: 'Start without them' }, { key: 'x', label: 'Cancel' }], d.slice(0, 12).join('\n'));
-        if (a === 'x') throw new StoppedError();
-        if (a === 'c') await g.commitAll(g.root, 'Work in progress before trio');
-      }
-    }
     return g;
+  }
+  /** The team starts from your files exactly as they are now. Nothing gets committed for that: trio keeps a private copy, and your branch stays as it is until the end. */
+  private async startingPoint(git: Git, id: string): Promise<Pick<Run, 'base' | 'own'>> {
+    const last = await git.head();
+    try {
+      const { base, from, files, left } = await git.snapshot(id, forbidden);
+      if (left.length) this.note('warn', `Not given to the team, because it may hold secrets: ${left.slice(0, 8).join(', ')}${left.length > 8 ? ` and ${left.length - 8} more` : ''}`);
+      if (base === from) return { base };
+      const n = files.length, some = `${files.slice(0, 5).join(', ')}${n > 5 ? ` and ${n - 5} more` : ''}`;
+      if (n) this.note('info', `The team starts from your files as they are now${from ? `, with ${n} that you changed and did not commit yet: ${some}` : ''}. Nothing is committed now. When the work is committed at the end, ${from ? (n === 1 ? 'it goes' : 'they go') : 'your files go'} in first, as a commit of ${from && n === 1 ? 'its' : 'their'} own.`);
+      return { base, own: { from, files: n } };
+    } catch (e) {
+      if (!last) throw e;
+      this.note('warn', `Your open changes could not be read, so the team starts from your last commit: ${short((e as Error).message, 300)}`);
+      return { base: last };
+    }
+  }
+  /** Without git there are no separate copies, so one AI works in the folder itself, as with @name. */
+  private async alone(goal: string, kind: string): Promise<void> {
+    const v = this.best(this.available(), kind, goal); if (!v) throw new Error(`No AI is ready to work. ${this.away() || 'Run /login or /status.'}`);
+    this.note('info', `${NAMES[v]} works right in your folder.`); await this.chat(v, this.withoutKeys(goal), true);
   }
 
   // ---------- planning together ----------
   async team(goal: string): Promise<void> {
-    const run = await this.newRun(goal, false);
+    const run = await this.newRun(goal, false); if (!run) { await this.alone(goal, 'other'); return; }
     await this.council(run);
     if (await this.approvePlan(run)) await this.build(run);
   }
   async solo(goal: string, kind: Task['kind'] = 'other'): Promise<void> {
-    const run = await this.newRun(goal, true);
+    const run = await this.newRun(goal, true); if (!run) { await this.alone(goal, kind); return; }
     const t: Task = { id: 'T1', title: short(goal.split('\n')[0]!, 70), kind, size: 'S', description: goal, files: [], depends_on: [], acceptance: ['Everything in the request is done and proven to work'], read_only: false };
     run.plan = { title: t.title, summary: goal, decisions: [], objections: [], assumptions: [], tasks: [t], out_of_scope: [] };
     run.tasks = allocate([t], {}, this.available(), this.scores);
     run.status = 'planned'; this.save();
     if (this.gate.mode === 'plan') { this.note('info', 'Plan mode only reads. Switch mode with Shift+Tab, then /resume to build.'); return; }
+    await this.staff(run, this.root); const s = run.tasks[0]!; this.save();
+    this.note('info', `${this.seat(this.builder(run, s))} builds${s.reviewer ? `, ${NAMES[s.reviewer]} reviews` : ''}. ${s.why}`);
     await this.build(run);
   }
 
   private async council(run: Run, feedback = ''): Promise<void> {
+    this.job = run;
     const git = this.git!, cwd = this.wt(run, 'plan');
     if (!existsSync(cwd)) await git.addDetached(cwd, run.base);
     const team = this.available();
@@ -460,13 +617,47 @@ export class Team extends EventEmitter {
       const no = VENDORS.filter((v) => run.signoffs[v] && !run.signoffs[v]!.agree && run.signoffs[v]!.blocking);
       if (!no.length) break;
       for (const v of no) this.send({ t: 'msg', who: v, role: 'disagrees', text: run.signoffs[v]!.blocking! });
-      if (round > 0) { this.note('warn', 'The team did not fully agree. You see both sides and decide.'); break; }
+      if (round > 0) {
+        this.note('warn', 'The team did not fully agree. You see both sides and decide.');
+        const tip = await this.think((seat) => P.split(seat, run, plan, no.map((v) => run.signoffs[v]!.blocking!)), S.Tip, undefined, cwd); this.check();
+        if (tip) this.speak(`**My advice:** ${tip.advice}${tip.why ? ` ${tip.why}` : ''}`);
+        break;
+      }
       extra = `Your previous plan:\n${P.showPlan(plan)}\n\nThe team blocks it for these reasons. Fix what is right and answer the rest under "objections":\n${no.map((v) => `- ${run.signoffs[v]!.blocking}`).join('\n')}`;
       plan = await write();
     }
     run.tasks = allocate(plan.tasks, run.signoffs, this.available(), this.scores);
+    await this.staff(run, cwd);
     run.status = 'planned'; this.save();
     writeFileSync(join(this.store, 'runs', run.id, 'plan.md'), redact(P.showPlan(plan) + `\n\nWho does what:\n${run.tasks.map((t) => `- ${t.id}: ${NAMES[t.owner]}, reviewed by ${t.reviewer ? NAMES[t.reviewer] : 'nobody'} (${t.why})`).join('\n')}\n`), { mode: 0o600 });
+  }
+  /**
+   * The last step before building: the manager decides which AI builds each task and with which of its models, after the advisor
+   * said what it would do. Both see what each AI thinks of each task, its real results, and the proposal by formula. A model you
+   * set yourself stays. When there is no usable answer, the proposal counts.
+   */
+  private async staff(run: Run, cwd: string): Promise<void> {
+    const plan = run.plan!, team = this.available(), ids = run.tasks.map((s) => s.id), lists = await Promise.all(team.map((v) => (this.cfg.members[v].model ? [] : this.models(v).catch(() => []))));
+    const models = Object.fromEntries(team.map((v, i) => [v, lists[i]!.filter((m) => m.id !== 'default').slice(0, 20)])) as Partial<Record<Vendor, ModelInfo[]>>;
+    if (!team.length || (team.length === 1 && models[team[0]!]!.length < 2)) return;
+    const own = await Promise.all(team.map((v) => this.ownModels(v)));
+    const who = team.map((v, i) => `### ${v}\nResults here: ${this.recordText(v)}\n${this.cfg.members[v].model ? `The user has set its model: ${this.modelName(v, this.cfg.members[v].model)}.` : own[i] ? `Models:\n${own[i]}` : 'Its usual model, no list today.'}`).join('\n\n');
+    const said = ids.map((id) => { const all = team.flatMap((v) => { const b = run.signoffs[v]?.bids.find((x) => x.task === id); return b ? [`${v} ${b.confidence}/5${b.model ? `, would use ${b.model}${b.effort ? ` at ${b.effort}` : ''}` : ''}${b.reason ? `: ${b.reason}` : ''}`] : []; }); return all.length ? `- ${id}: ${all.join(' | ')}` : ''; }).filter(Boolean).join('\n');
+    const formula = run.tasks.map((s) => `- ${s.id}: ${s.owner}`).join('\n'), check = (x: S.Staff): string[] => S.staffProblems(x, ids, models);
+    const lines = (x: S.Staff): string => ids.map((id) => { const c = x.tasks.find((y) => y.task === id)!, v = c.who as Vendor; return `- ${id}: ${NAMES[v]}${c.model && models[v]!.length ? ` ${this.modelName(v, S.modelIn(models[v]!, c.model)!.id)}${c.effort ? ` · ${c.effort}` : ''}` : ''}. ${c.why}`.trimEnd(); }).join('\n');
+    const ask = (seat: Seat, role: 'manager' | 'advisor', advice: string): Promise<S.Staff | null> => this.json(seat, { label: role === 'manager' ? 'who builds' : 'who should build', prompt: P.staff(run, plan, role, who, said, formula, advice, this.ruleFiles()), cwd, access: 'read' }, S.Staff, check)
+      .then((x) => x.value, (e: Error) => { if (e instanceof StoppedError) throw e; this.note('warn', `${NAMES[seat.vendor]} did not say who builds what: ${short(e.message, 300)}`); return null; });
+    const boss = this.manager(), adv = run.solo ? null : this.advisor();
+    this.phase(run.solo ? 'Who builds it' : '6. Who builds what', `${NAMES[boss.vendor]} decides which AI and which model${adv ? `, with advice from ${NAMES[adv.vendor]}` : ''}`);
+    const tip = adv && await ask(adv, 'advisor', '');
+    if (tip) this.send({ t: 'msg', who: adv!.vendor, role: 'advisor', text: lines(tip) });
+    const last = await ask(this.manager(), 'manager', tip ? lines(tip) : '');
+    if (!last) { this.note('info', 'So the tasks go to whoever is surest, with the best results here.'); return; }
+    for (const s of run.tasks) {
+      const c = last.tasks.find((x) => x.task === s.id)!, v = c.who as Vendor;
+      s.owner = v; s.why = c.why.trim() || s.why; s.pick = { who: v, model: c.model && models[v]!.length ? S.modelIn(models[v]!, c.model)!.id : '', effort: c.effort };
+    }
+    shareReviews(run.tasks, run.tasks, team);
   }
   /** The name of the model that built it, for the scores. */
   private used(run: Run, s: TaskState): string { return this.modelName(s.owner, this.builder(run, s).model); }
@@ -542,7 +733,7 @@ export class Team extends EventEmitter {
     if (!this.project.setup) return;
     const r = await exec(this.project.setup, [], { cwd: dir, shell: true, ms: 15 * 60_000, ...(this.abort ? { signal: this.abort.signal } : {}) });
     this.check();
-    if (r.code !== 0) this.note('warn', `"${this.project.setup}" failed in a work copy: ${short((r.err || r.out).trim().split('\n').slice(-2).join(' '), 200)}`);
+    if (r.code !== 0) { this.note('warn', `"${this.project.setup}" failed in a work copy: ${short((r.err || r.out).trim().split('\n').slice(-2).join(' '), 200)}`); if (!this.explained.has(this.project.setup)) { this.explained.add(this.project.setup); await this.explain((r.err || r.out).trim().slice(-3000), `trio ran "${this.project.setup}" to prepare a fresh copy of the project for the work. The work goes on without it`); } }
   }
   private async checks(dir: string): Promise<Check[]> {
     const out: Check[] = [];
@@ -574,13 +765,14 @@ export class Team extends EventEmitter {
   }
 
   private async build(run: Run): Promise<void> {
+    this.job = run;
     await this.confirmProject();
     const git = this.git!, main = this.wt(run, 'main'), first = run.status !== 'building';
     run.status = 'building';
     for (const t of run.tasks) if (['working', 'checking', 'reviewing'].includes(t.status)) t.status = 'waiting';
     this.save();
-    this.phase(run.solo ? 'Building' : '6. Building', 'each task in its own copy, reviewed by a different AI; your files stay untouched');
-    await git.removeWorktree(this.wt(run, 'plan'));
+    this.phase(run.solo ? 'Building' : '7. Building', 'each task in its own copy, reviewed by a different AI; your files stay untouched');
+    await Promise.all([git.removeWorktree(this.wt(run, 'plan')), ...this.available().map((v) => this.models(v).catch(() => []))]);
     if (!existsSync(main)) { await git.addWorktree(main, `trio/${run.id}/main`, run.base); await this.prepareCopy(main); }
     if (first && this.project.checks.length) {
       run.brokenBefore = (await this.checks(main)).filter((c) => !c.ok).map((c) => c.cmd);
@@ -616,12 +808,12 @@ export class Team extends EventEmitter {
     if (!existsSync(dir)) { await git.addWorktree(dir, branch, mainRef); await this.prepareCopy(dir); }
     const doneBefore = run.tasks.filter((x) => t.depends_on.includes(x.id) && x.summary).map((x) => `- ${x.id}: ${x.summary}`).join('\n');
     const brief = (): string => P.work(run, t, run.tasks, doneBefore, this.ruleFiles(), this.project.checks);
-    let history = '', word = '';
+    let history = '', word = '', idea = '';
 
     for (;;) {
     // After your own words there is no change of hands: the same engineer does what you said, and then you are asked again.
-    for (let attempt = word ? 1 : 0; attempt < 2; attempt++) {
-      let prompt = word ? `The user looked at ${t.id}, which was not accepted, and says:\n"""\n${word}\n"""\nThat wins over the task and over earlier reviews. Your copy still has the work so far.\n\nWhat was open:\n${history}\n\n${brief()}` : s.session ? `You were interrupted. Your copy still has your work so far. Continue.\n\n${brief()}` : `${brief()}${history ? `\n\nAnother engineer tried this first and it was not accepted. Their code is in your copy; keep what is good. Open problems:\n${history}` : ''}`;
+    for (let attempt = word || idea ? 1 : 0; attempt < 2; attempt++) {
+      let prompt = idea ? `${P.idea(t.id, idea, history)}\n\n${brief()}` : word ? `The user looked at ${t.id}, which was not accepted, and says:\n"""\n${word}\n"""\nThat wins over the task and over earlier reviews. Your copy still has the work so far.\n\nWhat was open:\n${history}\n\n${brief()}` : s.session ? `You were interrupted. Your copy still has your work so far. Continue.\n\n${brief()}` : `${brief()}${history ? `\n\nAnother engineer tried this first and it was not accepted. Their code is in your copy; keep what is good. Open problems:\n${history}` : ''}`;
       const owner = s.owner;
       for (let round = 0; round <= this.cfg.reviewRounds; round++) {
         s.round = round; s.status = 'working'; this.save();
@@ -661,9 +853,16 @@ export class Team extends EventEmitter {
       } else break;
     }
     const need = run.tasks.filter((x) => run.plan!.tasks.find((y) => y.id === x.id)!.depends_on.includes(t.id)).map((x) => x.id).join(', ');
-    const a = await this.decide(`${t.id} "${t.title}" is still not accepted. What now?`, [{ key: 's', label: `Leave it out and go on${need ? `, also without ${need}, which need${need.includes(',') ? '' : 's'} it` : ''}`, best: true }, { key: 'm', label: s.report ? 'Accept the report as it is' : 'Use it as it is' }, { key: 'x', label: 'Stop here' }], history.slice(0, 2500), `Tell ${NAMES[s.owner]} what to do, in your own words`);
+    // TRIO looks at it once with fresh eyes. When it works on its own, it simply lets the engineer try that.
+    word = ''; idea = '';
+    const tip = s.helped ? null : await this.think((seat) => P.stuck(seat, run, t, history.slice(0, 6000)), S.Stuck, undefined, dir); this.check(); s.helped = true; this.save();
+    const hint = this.withoutKeys(tip?.hint.trim() ?? '');
+    if (hint && this.onItsOwn && (this.gate.mode === 'auto' || this.gate.mode === 'yolo')) { this.speak(`**${t.id}** is still not accepted, but I have an idea: ${hint}\n\n${NAMES[s.owner]} tries that now.`); idea = hint; continue; }
+    if (hint) this.speak(`**${t.id}** is still not accepted, but I have an idea: ${hint}`);
+    const a = await this.decide(`${t.id} "${t.title}" is still not accepted. What now?`, [...(hint ? [{ key: 'i', label: `Let ${NAMES[s.owner]} try TRIO's idea`, best: tip!.why.trim() || true }] : []), { key: 's', label: `Leave it out and go on${need ? `, also without ${need}, which need${need.includes(',') ? '' : 's'} it` : ''}`, best: !hint }, { key: 'm', label: s.report ? 'Accept the report as it is' : 'Use it as it is' }, { key: 'x', label: 'Stop here' }], history.slice(0, 2500), `Tell ${NAMES[s.owner]} what to do, in your own words`);
     // Your words are a note for everyone, so the reviewer judges by them too.
     if ('text' in a) { word = a.text; run.notes.push(`About ${t.id}: ${word}`); this.save(); continue; }
+    if (a.key === 'i') { idea = hint; continue; }
     if (a.key === 'x') { s.status = 'waiting'; this.save(); throw new StoppedError(); }
     if (a.key === 'm' && await this.join(run, s, t, dir, branch)) { s.note = 'accepted by you with open problems'; this.save(); return; }
     s.status = 'failed'; s.note = short(history, 300); this.save(); return;
@@ -672,18 +871,27 @@ export class Team extends EventEmitter {
 
   /** One work step. Handles questions, plan limits and a crash, so the caller only sees finished work. */
   private async workTurn(run: Run, s: TaskState, t: Task, dir: string, prompt: string, brief: () => string): Promise<Work> {
-    let next = prompt, crashes = 0;
+    let next = prompt, crashes = 0, mid = s.session, cut = false;
     for (let questions = 0; ;) {
       this.check();
       try {
         if (!this.lists.has(s.owner) && run.signoffs[s.owner]?.bids.some((b) => b.model)) await this.models(s.owner).catch(() => []);
-        const { value: w, turn } = await this.json(this.builder(run, s), { label: t.id, prompt: next, cwd: dir, access: 'write', session: s.session }, S.Work, (v) => (v.status === 'blocked' && !v.question ? ['You are blocked but "question" is empty.'] : []));
-        s.session = turn.session; this.save();
+        const upto = run.notes.length, fresh = run.notes.slice(s.told ?? 0).filter((n) => !holds(next, n)); if (fresh.length) next = `${P.added(fresh)}\n\n${next}`;
+        const { value: w, turn } = await this.json(this.builder(run, s), { label: t.id, prompt: next, cwd: dir, access: 'write', session: s.session, cut: true, onSession: (id) => { mid = id; } }, S.Work, (v) => (v.status === 'blocked' && !v.question ? ['You are blocked but "question" is empty.'] : []));
+        s.session = turn.session; s.told = upto; cut = false; this.save();
+        // You wrote something while this step ran. It counts before anyone reviews the work.
+        await Promise.all(this.hearing);
+        const late = run.notes.slice(upto).filter((n) => !onlyWish(n));
+        if (w.status === 'done' && late.length) { next = P.more(late); continue; }
         if (w.status === 'done') { this.send({ t: 'msg', who: s.owner, role: t.id, text: `${w.summary}${w.left_out.length ? `\nLeft out: ${w.left_out.join('; ')}` : ''}` }); return w; }
         this.send({ t: 'msg', who: s.owner, role: `${t.id} asks`, text: w.question! });
         next = P.answer(++questions > 2 ? await this.words(`${NAMES[s.owner]} is stuck on ${t.id}: ${w.question}`) : await this.help(run, s, t, dir, w.question!));
       } catch (e) {
         if (e instanceof StoppedError) throw e;
+        // The same conversation goes on with your message. If its program cannot do that, a new one gets the whole task.
+        const again = (): string => `You were interrupted. Your copy still has your work so far. Continue.\n\n${brief()}`;
+        if (e instanceof CutError) { cut = true; await pause(this.cutMs); this.check(); if (mid) s.session = mid; next = s.session ? P.cut(run.notes.slice(s.told ?? 0).filter((n) => !onlyWish(n))) : again(); continue; }
+        if (cut && s.session && !(e instanceof LimitError || e instanceof AuthError)) { cut = false; delete s.session; mid = undefined; next = again(); continue; }
         if (e instanceof LimitError || e instanceof AuthError || ++crashes > 1) {
           const other = this.best(this.available().filter((v) => v !== s.owner), t.kind, t.title);
           if (!other) { s.status = 'waiting'; this.save(); throw new PausedError(`Paused: nobody is free to continue ${t.id}. Your work is saved; /resume when an AI is back. ${this.away()}`.trim()); }
@@ -714,14 +922,16 @@ export class Team extends EventEmitter {
         return { verdict: 'approve', summary: 'No independent review was possible.', issues: [] };
       }
       s.reviewer = v; this.save();
+      // In auto mode a reviewer may also run things, by the same rules as the one who built it. Afterwards the copy is as it was.
+      const free = this.gate.mode === 'auto' || this.gate.mode === 'yolo', at = (await this.git!.head(dir))!;
       try {
-        const r = (await this.json(this.worker(v), { label: `reviews ${t.id}`, prompt: diff.trim() ? P.review(run, t, w, diff, checks, before, this.ruleFiles()) : P.reviewReport(run, t, w, before, this.ruleFiles()), cwd: dir, access: 'read' }, S.Review, S.reviewProblems)).value;
-        if (await this.git!.restore(dir)) this.note('warn', `${NAMES[v]} changed files while reviewing ${t.id}. The changes were removed.`);
+        const r = (await this.json(this.worker(v), { label: `reviews ${t.id}`, prompt: `${diff.trim() ? P.review(run, t, w, diff, checks, before, this.ruleFiles()) : P.reviewReport(run, t, w, before, this.ruleFiles())}\n\n${free ? P.MAY_RUN : P.ONLY_LOOK}`, cwd: dir, access: free ? 'write' : 'read' }, S.Review, S.reviewProblems)).value;
+        const changed = await this.git!.takeBack(dir, at, `trio/${run.id}/${t.id}`); if (changed && !free) this.note('warn', `${NAMES[v]} changed files while reviewing ${t.id}. The changes were removed.`);
         this.showReview(v, `reviews ${t.id}`, r);
         return r;
       } catch (e) {
         if (e instanceof StoppedError) throw e;
-        const failed: Vendor = v;
+        const failed: Vendor = v; await this.git!.takeBack(dir, at, `trio/${run.id}/${t.id}`);
         v = this.available().find((x) => x !== s.owner && x !== failed) ?? null;
         this.note('warn', `${NAMES[failed]} could not review ${t.id}: ${short((e as Error).message, 500)}`);
       }
@@ -765,8 +975,9 @@ export class Team extends EventEmitter {
   private async finish(run: Run, wish = ''): Promise<void> {
     const git = this.git!, main = this.wt(run, 'main');
     if (!run.tasks.some((t) => t.status === 'merged')) { this.note('error', 'No task was finished, so there is nothing to join.'); return; }
-    if (!(await git.diff(main, run.base)).trim()) { await this.finishReport(run); return; }
-    this.phase(run.solo ? 'Final check' : '7. Final check', 'everything together');
+    this.job = run; await Promise.all(this.hearing); if (!wish) wish = this.unheard(run).join('\n');
+    if (!wish && !(await git.diff(main, run.base)).trim()) { await this.finishReport(run); return; }
+    this.phase(run.solo ? 'Final check' : '8. Final check', 'everything together');
     await this.prepareCopy(main);
     let cs = await this.checks(main);
     const repair = async (what: string, problems: string): Promise<void> => {
@@ -778,7 +989,10 @@ export class Team extends EventEmitter {
       await git.commitAll(main, 'Fix after joining all tasks', `trio/${run.id}/main`);
       cs = await this.checks(main);
     };
-    if (wish) await repair(ASKED, `The user wants:\n"""\n${wish}\n"""`);
+    if (wish) {
+      const upto = run.notes.length; await repair(ASKED, `The user wants:\n"""\n${wish}\n"""`); run.heard = upto; this.save();
+      if (!(await git.diff(main, run.base)).trim()) { await this.finishReport(run); return; }
+    }
     const failing = (): Check[] => cs.filter((c) => !c.ok && !run.brokenBefore.includes(c.cmd));
     for (let i = 0; i < 2 && failing().length; i++) await repair(`Together, ${failing().map((c) => c.cmd).join(', ')} failed.`, failing().map((c) => `${c.cmd}\n${c.tail}`).join('\n\n'));
     // One task alone was already reviewed as a whole. Two or more, or a fix nobody has seen, get a look at everything together.
@@ -796,14 +1010,18 @@ export class Team extends EventEmitter {
       if (open.length) this.note('warn', `Still open after the final review:\n${list(open)}`);
     }
     await git.restore(main);
+    // You wrote something while everything was checked. That is built in first, and then looked at again.
+    const again = async (): Promise<boolean> => { await Promise.all(this.hearing); const more = this.unheard(run); if (!more.length) return false; this.note('info', 'Your message came during the final check, so it is built in now.'); await this.finish(run, more.join('\n')); return true; };
+    if (await again()) return;
     const lines = run.tasks.map((s) => `${s.id} ${run.plan!.tasks.find((t) => t.id === s.id)!.title}: ${s.status}${s.note ? ` (${s.note})` : ''}. ${s.summary ?? ''}`).join('\n');
     const m = this.manager();
     try {
-      const r = (await this.json(m, { label: 'report', prompt: P.closing(run, await git.stat(main, run.base), this.report(run, cs), lines, (await git.try(['log', '-8', '--format=- %s', run.base])).out.trim()), cwd: main, access: 'read' }, S.Closing)).value;
+      const r = (await this.json(m, { label: 'report', prompt: P.closing(run, await git.stat(main, run.base), this.report(run, cs), lines, run.own?.from === null ? '' : (await git.try(['log', '-8', '--format=- %s', run.own?.from ?? run.base])).out.trim()), cwd: main, access: 'read' }, S.Closing)).value;
       run.message = this.withoutKeys(r.commit.trim());
       this.send({ t: 'msg', who: m.vendor, role: 'manager', text: `**${r.headline}**\n${r.changed.map((x) => `- ${x}`).join('\n')}${r.how_to_try.length ? `\n\n**Try it**\n${r.how_to_try.map((x) => `- ${x}`).join('\n')}` : ''}${r.caveats.length ? `\n\n**Know this first**\n${r.caveats.map((x) => `- ${x}`).join('\n')}` : ''}` });
     } catch (e) { if (e instanceof StoppedError) throw e; this.note('warn', `${NAMES[m.vendor]} wrote no summary: ${short((e as Error).message, 500)}`); }
     await git.restore(main);
+    if (await again()) return;
     const red = cs.filter((c) => !c.ok);
     if (red.length) this.note('warn', `Checks that fail: ${red.map((c) => c.cmd).join(', ')}`); else if (cs.length) this.note('ok', `All checks pass: ${cs.map((c) => c.cmd).join(', ')}`);
     run.failing = failing().map((c) => c.cmd); run.checked = cs.map(({ cmd, ok }) => ({ cmd, ok })); run.reviewed = (await git.head(main))!; run.status = 'ready'; this.save();
@@ -814,7 +1032,7 @@ export class Team extends EventEmitter {
   private async finishReport(run: Run): Promise<void> {
     const main = this.wt(run, 'main'), m = this.manager(), lines = run.tasks.map((s) => `${s.id} ${run.plan!.tasks.find((t) => t.id === s.id)!.title}: ${s.status}. ${s.summary ?? ''}`).join('\n');
     if (run.tasks.length > 1) {
-      this.phase('7. Final report', 'no file had to change');
+      this.phase('8. Final report', 'no file had to change');
       const r = await this.json(m, { label: 'report', prompt: P.closing(run, '(none, and that is right for these tasks)', '- not run, because nothing changed', lines), cwd: main, access: 'read' }, S.Closing).then((x) => x.value, (e: Error) => { if (e instanceof StoppedError) throw e; this.note('warn', `${NAMES[m.vendor]} wrote no summary: ${short(e.message, 500)}`); return null; });
       if (r) this.send({ t: 'msg', who: m.vendor, role: 'manager', text: `**${r.headline}**\n${r.changed.map((x) => `- ${x}`).join('\n')}${r.caveats.length ? `\n\n**Know this first**\n${r.caveats.map((x) => `- ${x}`).join('\n')}` : ''}` });
     }
@@ -830,7 +1048,7 @@ export class Team extends EventEmitter {
     if (!before) this.phase('Final review', `${who.map((v) => NAMES[v]).join(' and ')} check everything together`);
     await git.restore(main);
     const tasks = run.tasks.map((s) => `- ${s.id} ${run.plan!.tasks.find((t) => t.id === s.id)!.title}: ${s.status === 'merged' ? 'done' : s.status}`).join('\n');
-    const prompt = P.finalReview(run, tasks, await git.diff(main, run.base), this.report(run, cs), before, this.ruleFiles()), found: string[] = [];
+    const prompt = `${P.finalReview(run, tasks, await git.diff(main, run.base), this.report(run, cs), before, this.ruleFiles())}\n\n${P.ONLY_LOOK}`, found: string[] = [];
     let answers = 0;
     await this.each(who, async (v) => {
       const r = (await this.json(this.worker(v), { label: 'final review', prompt, cwd: main, access: 'read' }, S.Review, S.reviewProblems)).value;
@@ -857,16 +1075,27 @@ export class Team extends EventEmitter {
       const git = this.git!, last = await look(git, run), want = wish([run.goal.split(ORDER)[0]!, ...run.notes, said]), { server, branch, main } = last, title = run.plan?.title ?? short(run.goal, 70);
       if (last.sent && run.done && (!main || main.done)) { this.note('info', `"${title}" is already on ${server!.name}, in ${branch}.`); return; }
       const doubt = this.doubt(run) || (last.keys.length ? 'something in it looks like a key' : ''), whole = run.status === 'ready' || run.status === 'merged';
-      const no = last.refused.length ? `trio does not commit or push this, because a key, login or .env file is in it:\n${last.refused.slice(0, 8).map((f) => `- ${f}`).join('\n')}\nTake it out of the work first.` : last.stop;
+      // Files that are out already cannot be held back any more.
+      const keys = !last.stop && !last.sent && last.refused.length > 0;
+      const no = last.stop || (keys ? `Careful: a key, login or .env file is in this work. Once it is pushed, others can have it.\n${last.refused.slice(0, 8).map((f) => `- ${f}`).join('\n')}\nBetter take it out first. You decide.` : '');
       const how: How | null = this.atEnd ?? (!this.onItsOwn || earlier || doubt || last.named === 'order' || last.against || last.unsure || want.ask || !want.commit || !(this.gate.mode === 'auto' || this.gate.mode === 'yolo') || (want.main && main?.not) ? null : { push: want.push === true, main: want.main === true && Boolean(main) });
       // The team pushed all of it already. Then there is only the paperwork left.
       if (!no && last.sent && !run.done) { await this.land(run, last, how ?? { push: true, main: false }); return; }
       if (!no && how) { if (!this.atEnd) this.note('ok', `Reviewed, and nothing serious is open. You asked for it, so trio commits it to "${branch}"${how.main ? ` and ${main!.name}` : ''}${how.push ? ' and pushes it' : ''} now.`); await this.land(run, last, how); return; }
       const fine = !doubt && 'reviewed, and nothing serious is open', quiet = !server || (want.push === false && !run.done), both = main && !main.not && !main.done;
-      const choices: Choice[] = no ? [] : [
+      const away = last.stop && !run.done ? await freshName(git, run) : '', tip = await git.hash(`refs/heads/trio/${run.id}/main`), again = away && run.status === 'ready' && run.reviewed && tip !== run.reviewed;
+      const choices: Choice[] = last.stop ? [
+        ...(again ? [{ key: 'r', label: 'Check and review it again', best: true }, { key: 'u', label: 'Use it as it is now, without another review' }] : away ? [{ key: 'b', label: `Put it on a new branch: ${away}`, best: true }] : []),
+        ...(last.join && !again && run.status === 'ready' ? [{ key: 'j', label: `Join both on "${branch}" with a merge commit` }] : []),
+      ] : keys ? [
+        // "No" stands first here: the first line is what a quick Enter takes.
+        { key: 'n', label: 'No, keep the work and do nothing', best: 'a key or login could get out' },
+        ...(quiet ? [] : [{ key: 'h', label: 'Commit it on this computer only, push nothing' }]),
+        { key: 'p', label: quiet ? 'Commit it anyway, with these files' : 'Commit and push it anyway, with these files' },
+      ] : [
         ...(last.sent ? [] : [{ key: 'p', label: `Yes, commit${quiet ? (server ? ', and do not push, as you said' : '') : ' and push'}`, best: !(want.main && both) && fine }]),
         ...(both ? [{ key: 'm', label: `${last.sent ? 'Yes,' : `Yes, commit${quiet ? '' : ' and push'}, and`} also merge to ${main.name}${want.main === false ? ' (your work order says not to)' : ''}`, best: want.main === true && fine }] : [])];
-      const a = await this.decide(no ? `What now with "${title}"?` : last.sent ? `Merge "${branch}" to ${main!.name}?` : `Commit${quiet ? '' : ' and push'} to this branch?`, [...choices, { key: 'n', label: 'No, keep the work and do nothing', best: no ? false : doubt }], this.lastBody(run, last, no), whole && !run.done ? 'Change something first (or write "branch: name" or "message: text")' : 'Write "branch: name" or "message: text", or ask about it');
+      const a = await this.decide(no ? `What now with "${title}"?` : last.sent ? `Merge "${branch}" to ${main!.name}?` : `Commit${quiet ? '' : ' and push'} to this branch?`, [...choices, ...(keys ? [] : [{ key: 'n', label: 'No, keep the work and do nothing', best: no ? false : doubt }])], this.lastBody(run, last, no), whole && !run.done ? 'Change something first (or write "branch: name" or "message: text")' : 'Write "branch: name" or "message: text", or ask about it');
       if ('text' in a) {
         const set = /^\s*(?:commit\s+)?(branch|message)\s*[:=]\s*([\s\S]+)$/i.exec(a.text), named = set && set[1]!.toLowerCase() === 'branch' ? branchIn(`branch: ${set[2]!.trim()}`) : null;
         if (set && !run.done) { if (named) run.branch = named; else if (set[1]!.toLowerCase() === 'message') run.message = set[2]!.trim(); else this.note('warn', 'That is no name for a branch.'); this.save(); continue; }
@@ -874,7 +1103,11 @@ export class Team extends EventEmitter {
         run.notes.push(a.text); run.status = 'building'; delete run.reviewed; delete run.checked; this.save(); await this.finish(run, a.text); return;
       }
       if (a.key === 'n') { this.note('info', `Nothing was committed. The work is kept: /finish asks again, /diff shows it, /discard throws it away.`); return; }
-      await this.land(run, last, { push: !quiet, main: a.key === 'm' }); return;
+      if (a.key === 'b') { run.branch = away; this.save(); continue; }
+      if (a.key === 'u') { run.reviewed = tip!; this.save(); continue; }
+      if (a.key === 'j') { await this.merge(); return; }
+      if (a.key === 'r') { run.status = 'building'; delete run.reviewed; delete run.checked; this.save(); await this.finish(run); return; }
+      await this.land(run, last, { push: !quiet && a.key !== 'h', main: a.key === 'm' }); return;
     }
   }
   /** What the last question is about: the project, the branch, the message, the checks and the files. */
@@ -882,14 +1115,15 @@ export class Team extends EventEmitter {
     const left = run.tasks.filter((t) => t.status !== 'merged').map((t) => `${t.id} ${run.plan!.tasks.find((x) => x.id === t.id)!.title}`), red = (run.checked ?? []).filter((c) => !c.ok).map((c) => `${c.cmd} FAILED${run.brokenBefore.includes(c.cmd) ? ' (it already failed before)' : ''}`), green = (run.checked ?? []).filter((c) => c.ok).map((c) => `${c.cmd} passed`);
     return [...(no ? [no, ''] : []),
       `Repo     ${basename(this.git!.root)}${l.server ? ` (${l.server.url})` : ', no server set up'}`,
-      `Branch   ${l.branch}${l.commit ? ` (committed as ${l.commit.slice(0, 7)})` : l.fresh ? ` (new, on top of ${l.start.slice(0, 7)})` : ''}${l.named === 'order' ? ', named in the work order' : ''}${l.against ? `, because your words name "${l.against}" and also rule it out` : ''}${l.unsure ? '. Is this the right one? Your words speak of another branch' : ''}`,
+      `Branch   ${l.branch}${l.commit ? ` (committed as ${l.commit.slice(0, 7)})` : l.fresh ? (l.unborn ? ' (its first commit)' : ` (new, on top of ${l.start.slice(0, 7)})`) : ''}${l.named === 'order' ? ', named in the work order' : ''}${l.against ? `, because your words name "${l.against}" and also rule it out` : ''}${l.unsure ? '. Is this the right one? Your words speak of another branch' : ''}`,
       `Message  ${l.message.split('\n').join('\n         ')}`,
       `Tests    ${[...red, ...green].join(', ') || 'none are set up for this project'}`,
-      ...(left.length ? [`Not done ${left.join(', ')}`] : []), ...(l.ahead ? [`Also     ${l.ahead} commit${l.ahead === 1 ? '' : 's'} by the team ${l.ahead === 1 ? 'is' : 'are'} in that branch already`] : []), ...(l.along ? [`Also     ${l.along} earlier commit${l.along === 1 ? '' : 's'} of yours that ${l.server!.name} does not have yet`] : []),
+      ...(left.length ? [`Not done ${left.join(', ')}`] : []), ...(l.own ? [`Also     ${l.unborn ? `your own ${l.own} file${l.own === 1 ? '' : 's'}` : `the ${l.own} file${l.own === 1 ? '' : 's'} you had not committed at the start`}, as a commit of ${l.own === 1 ? 'its' : 'their'} own before it`] : []), ...(l.ahead ? [`Also     ${l.ahead} commit${l.ahead === 1 ? '' : 's'} by the team ${l.ahead === 1 ? 'is' : 'are'} in that branch already`] : []), ...(l.along ? [`Also     ${l.along} earlier commit${l.along === 1 ? '' : 's'} of yours that ${l.server!.name} does not have yet`] : []),
       ...(l.main?.not ? [`Main     ${l.main.not}`] : []), ...(l.keys.length ? [`Careful  something in ${l.keys.slice(0, 5).join(', ')} looks like a key or password`] : []),
       ...(run.open?.length ? ['', 'Still open after the final review:', ...run.open.map((o) => `- ${o}`)] : []), '', l.stat].join('\n');
   }
   private async land(run: Run, last: Last, how: How): Promise<void> {
+    const own = last.own ? ` Before it went ${last.own === 1 ? 'the file' : `the ${last.own} files`} you had not committed yourself, as a commit of ${last.own === 1 ? 'its' : 'their'} own` : '';
     this.phase('Finishing', `commit ${how.push ? 'and push ' : 'to '}${last.branch}${how.main ? ` and ${last.main!.name}` : ''}`);
     const l = await land(this.git!, run, last, how, (x) => {
       run.done = { branch: last.branch, commit: x.commit, pushed: x.pushed, main: x.main, server: Boolean(last.server), at: run.done?.at ?? new Date().toISOString() }; run.status = 'merged';
@@ -900,7 +1134,8 @@ export class Team extends EventEmitter {
     if (open.length) this.note('warn', `Not in the commit, but kept: the unfinished code of ${open.map((id) => `${id} in ${this.wt(run, id)}`).join(', ')}`);
     const where = [last.branch, ...(l.main ? [last.main!.name] : [])].join(' and ');
     for (const p of l.problems) this.note('error', p);
-    if (!l.problems.length || l.pushed) this.note('ok', `Committed ${l.commit.slice(0, 7)} to ${where}${l.pushed ? ` and pushed to ${last.server!.name}` : '. Nothing was pushed'}.${run.merge ? ' /undo takes it back.' : ` Your folder is still on ${await this.git!.branch()}; !git switch ${last.branch} shows it.`}`);
+    if (l.problems.length) await this.explain(l.problems.join('\n'), `the finished work was committed here${how.push ? ' and should go to the server' : ''}, on the branch ${last.branch}`);
+    if (!l.problems.length || l.pushed) this.note('ok', `Committed ${l.commit.slice(0, 7)} to ${where}${l.pushed ? ` and pushed to ${last.server!.name}` : '. Nothing was pushed'}.${own ? `${own}${l.pushed ? ', and it was pushed too' : ''}.` : ''}${run.merge ? ' /undo takes it back.' : ` Your folder is still on ${await this.git!.branch()}${run.own ? `, with your own changes still open. They are in ${last.branch} too, so to see it: !git stash -u, then !git switch ${last.branch}` : `; !git switch ${last.branch} shows it`}.`}`);
   }
   /** Pushed work whose branch is not in main yet can still go there. git knows whether that is so, also when you merged it by hand. */
   private async late(): Promise<Run[]> {
@@ -946,15 +1181,16 @@ export class Team extends EventEmitter {
     if (this.run?.status === 'reported') { this.note('info', 'That run changed no file, so there is nothing to merge.'); return; }
     this.run = this.take(this.need());
     const run = this.run, git = this.git!, now = await git.branch(), last = run.status === 'ready' ? await look(git, run) : null;
-    if (last?.refused.length) throw new Error(`trio does not bring this into your branch, because a key, login or .env file is in it: ${last.refused.join(', ')}`);
     if (run.status === 'merged') { this.note('info', 'That result is already in your branch. /undo takes it out again.'); return; }
-    if (run.status !== 'ready') throw new Error('The team has not finished yet.');
-    if (now !== run.startBranch) throw new Error(`You are on "${now}", but this work started from "${run.startBranch}". Switch back first, then /merge.`);
-    const before = await git.head();
-    const m = await git.merge(git.root, `trio/${run.id}/main`, run.plan?.title ?? 'Work by trio');
-    if (!m.ok) { await git.try(['merge', '--abort']); throw new Error(`Could not merge${m.conflicts.length ? `, these files changed on both sides: ${m.conflicts.join(', ')}` : `: ${m.err}`}. Your branch is as it was. Commit your own changes and try /merge again.`); }
+    if (run.status !== 'ready') throw new Error(`The team has not finished yet.${run.tasks.some((t) => t.status === 'merged') ? ' /finish takes what is done so far.' : ''}`);
+    const sure = async (q: string, yes: string): Promise<boolean> => { if (await this.pick(q, [{ key: 'n', label: 'No, leave everything as it is', best: true }, { key: 'y', label: yes }]) === 'y') return true; this.note('info', 'Nothing was changed.'); return false; };
+    if (last?.refused.length && !await sure(`Careful: a key, login or .env file is in this work: ${last.refused.slice(0, 8).join(', ')}. Bring it into "${now}"?`, 'Yes, with these files')) return;
+    if (now !== run.startBranch && !await sure(`This work started on "${run.startBranch}", but you are on "${now}". Bring it into "${now}"?`, `Yes, into ${now}`)) return;
+    const at = await git.head(), back = await git.adopt(now, run.own ? { base: run.base, from: run.own.from } : null), before = run.own && at === run.own.from ? run.base : at;
+    const m = await git.merge(git.root, `trio/${run.id}/main`, run.plan?.title ?? 'Work by trio', run.own?.from === null);
+    if (!m.ok) { await git.try(['merge', '--abort']); await back?.(); throw new Error(`Could not merge${m.conflicts.length ? `, these files changed on both sides: ${m.conflicts.join(', ')}` : `: ${m.err}`}. Your branch is as it was. Commit your own changes and try /merge again.`); }
     const commit = await git.head();
-    if (before && commit && commit !== before) run.merge = { before, commit, at: new Date().toISOString() };
+    if (before && commit && commit !== before) run.merge = { before, commit, at: new Date().toISOString(), ...(now === run.startBranch ? {} : { branch: now }) };
     run.status = 'merged'; this.save(); await this.clean(run);
     this.note('ok', `Merged into ${now}. Nothing was pushed. /undo in trio takes it back.`);
   }
@@ -969,18 +1205,19 @@ export class Team extends EventEmitter {
     const run = this.take(saved); if (this.run?.id === run.id) this.run = run;
     if (run.status !== 'merged') { this.note('info', 'There is no merge by the team to undo.'); return; }
     const { before, commit } = saved.merge, start = saved.merge.branch ?? run.startBranch, now = await git.branch(), title = run.plan?.title ?? short(run.goal, 70);
-    if (now !== start) throw new Error(`"${title}" was merged into "${start}", but you are on "${now}". Switch back first, then /undo.`);
-    if (!(await git.contains(commit))) { this.note('info', `"${title}" is not in this branch any more, so there is nothing to undo.`); return; }
+    if (!(await git.contains(commit))) { this.note('info', now === start ? `"${title}" is not in this branch any more, so there is nothing to undo.` : `"${title}" is in "${start}", and you are on "${now}", where it is not. !git switch ${start} first, then /undo.`); return; }
     // Moving the branch back is only right while the merge is the newest commit and nobody else has it.
-    const back = (await git.head()) === commit && !(await git.pushed(commit));
+    const back = now === start && (await git.head()) === commit && !(await git.pushed(commit)), own = back && run.own && before === run.base && !(await git.pushed(before)) ? { base: run.base, from: run.own.from } : null;
     const a = await this.pick(`Undo "${title}"?`, [{ key: 'n', label: 'No, keep it' }, { key: 'y', label: 'Yes, take it out' }], back
-      ? 'Your branch goes back to how it was before the merge. Your own uncommitted changes stay.'
+      ? `Your branch goes back to how it was before the merge. Your own uncommitted changes stay.${own ? ' What you had not committed at the start is open again too.' : ''}`
+      : now !== start ? `It was made on "${start}", but you are on "${now}", which has it too. A new commit takes it out of "${now}" only. "${start}" keeps it.`
       : 'There are newer commits, or the merge was already pushed. So a new commit takes the changes out, and everything else stays.');
     if (a !== 'y') { this.note('info', 'Nothing was changed.'); return; }
     const r = back ? await git.moveBack(before) : await git.revertMerge(commit);
     if (!r.ok) throw new Error(`Could not undo: ${short(r.err || r.out, 300)}. Your branch is as it was. If you have uncommitted changes in the same files, commit them first and try /undo again.`);
-    run.status = 'undone'; this.keep(run); this.emit('event', { t: 'tick' });
-    this.note('ok', `"${title}" is out of ${now}. Nothing was pushed. To bring it back: ${back ? `git merge ${commit.slice(0, 10)}` : 'git revert HEAD'}`);
+    const open = own ? await git.release(now, own, run.startBranch) : false;
+    if (now === start) run.status = 'undone'; this.keep(run); this.emit('event', { t: 'tick' });
+    this.note('ok', `"${title}" is out of ${now}. Nothing was pushed. To bring it back: ${open ? `git reset ${before.slice(0, 10)}, then git merge ${commit.slice(0, 10)}` : back ? `git merge ${commit.slice(0, 10)}` : 'git revert HEAD'}`);
   }
   private savedRuns(): Run[] {
     const dir = join(this.store, 'runs');
@@ -998,6 +1235,7 @@ export class Team extends EventEmitter {
     const git = this.git; if (!git) return;
     for (const n of ['plan', 'main', ...run.tasks.map((t) => t.id).filter((x) => !keep.includes(x))]) await git.removeWorktree(this.wt(run, n));
     for (const n of ['main', ...run.tasks.map((t) => t.id).filter((x) => !keep.includes(x))]) await git.try(['branch', '-D', `trio/${run.id}/${n}`]);
+    if (!keep.length) await git.try(['update-ref', '-d', `refs/trio/${run.id}/start`]);
     if (!keep.length) try { rmSync(join(HOME, 'wt', run.id), { recursive: true, force: true }); } catch { /* only an empty folder */ }
   }
   forgetChats(): void { this.chats = {}; this.seen = {}; }

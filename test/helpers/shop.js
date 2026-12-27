@@ -25,6 +25,8 @@ export function brain(over = {}) {
     if (o.label === 'plan') return j(PLAN);
     if (o.label === 'advise') return j({ verdict: 'go', concerns: [], note: 'fine' });
     if (o.label === 'sign-off') return j({ agree: true, blocking: null, bids: [{ task: 'T1', confidence: v === 'gpt' ? 5 : 2 }, { task: 'T2', confidence: v === 'claude' ? 5 : 2 }, { task: 'T3', confidence: v === 'gemini' ? 5 : 2 }] });
+    // The manager takes over what the formula proposes, unless a test says something else.
+    if (o.label === 'who builds' || o.label === 'who should build') return j({ tasks: [...o.prompt.split('What a formula proposes')[1].matchAll(/^- (T\d+): (\w+)$/gm)].map((m) => ({ task: m[1], who: m[2], model: '', effort: '', why: '' })) });
     if (/^T\d+$/.test(o.label)) { writeFileSync(join(o.cwd, 'src', `${{ T1: 'types', T2: 'cart', T3: 'pay' }[o.label]}.js`), `// ${o.label} by ${v}\n`); return j({ status: 'done', summary: `${o.label} built`, verified: ['ran it'], left_out: [], question: null }); }
     if (o.label.startsWith('reviews ')) return j({ verdict: 'approve', summary: 'good', issues: [] });
     if (o.label === 'final review') return j({ verdict: 'approve', summary: 'fits together', issues: [] });

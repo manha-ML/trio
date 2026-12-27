@@ -25,9 +25,12 @@ test('in auto mode your own words are the yes: commit, push, main, or one questi
   // The work waits. Your next words are enough, and no AI is asked about them.
   const turns = none.log.length; await none.team.start(() => none.team.message('ok, commit and push to feat/late')); assert.equal(none.log.length, turns); assert.ok(none.srv.files('feat/late').includes('src/cart.js')); assert.equal(none.srv.at('main'), none.start);
 });
-test('a branch, a message or a change in your own words, and what trio refuses cannot be pushed at all', async () => {
+test('a branch, a message or a change in your own words, and a key file never goes out without a yes to exactly that', async () => {
   let n = 0; const t = await shop('Build a shop', { 'Your own answer': () => (n === 1 ? 'branch: feat/named' : 'message: My words'), 'to this branch': () => (n++ < 2 ? 'w' : 'p') }); assert.equal(t.repo.g('log', '-1', '--format=%s', 'feat/named').trim(), 'My words', t.text()); assert.ok(t.srv.at('feat/named'));
-  const bad = await shop('Build a shop, commit and push it', { 'What now with': 'n' }, 'auto', { T2: (v, o) => { writeFileSync(join(o.cwd, 'google-services.json'), '{}'); return undefined; } }); const c = bad.last(); assert.deepEqual(c.keys, ['n', 'w']); assert.match(c.body, /does not commit or push this[\s\S]*- google-services\.json/); assert.equal(bad.srv.at('main'), bad.start);
+  const bad = await shop('Build a shop, commit and push it', { 'What now with': 'n' }, 'auto', { T2: (v, o) => { writeFileSync(join(o.cwd, 'google-services.json'), '{}'); return undefined; } }); const c = bad.last(); assert.deepEqual(c.keys, ['n', 'h', 'p', 'w']); assert.equal(c.best, 'n'); assert.match(c.body, /^Careful[\s\S]*- google-services\.json[\s\S]*You decide/); assert.equal(bad.srv.at('main'), bad.start);
+  // You decide: only on this computer, or out with it.
+  const here = await bad.again({ 'What now with': 'h' }); await here.team.start(() => here.team.reopen()); assert.ok(bad.repo.g('ls-tree', '--name-only', 'main').includes('google-services.json'), here.said()); assert.equal(bad.srv.at('main'), bad.start);
+  const out = await bad.again({ 'What now with': 'p' }); await out.team.start(() => out.team.reopen()); assert.ok(bad.srv.files('main').includes('google-services.json'), out.said());
 });
 test('without a server trio only commits, and /undo takes a single commit and a merge back out', async () => {
   const t = await shop('Build a shop', { 'to this branch': 'p', Undo: 'y' }, 'edits', {}, false); assert.equal(t.last().q, 'Commit to this branch?'); assert.deepEqual(t.last().keys, ['p', 'n', 'w']); assert.ok(existsSync(join(t.repo.dir, 'src/cart.js'))); await t.team.start(() => t.team.undo()); assert.equal(t.repo.g('rev-parse', 'HEAD').trim(), t.start);

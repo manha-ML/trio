@@ -1,5 +1,6 @@
 import { fromPatch, whole } from '../core/change.js';
 import { tmpdir } from 'node:os';
+import { caption, pictures } from '../core/images.js';
 import { run, which } from '../core/proc.js';
 import { unwrap } from '../core/risk.js';
 import type { AuthState, ModelInfo, QuotaLine } from '../core/types.js';
@@ -53,7 +54,7 @@ export class CodexAgent extends Agent {
       if (!threadId) threadId = (await orStopped(rpc.call<{ thread: { id: string } }>('thread/start', common), o.signal)).thread.id;
       else if (!this.loaded.has(threadId)) await orStopped(rpc.call('thread/resume', { threadId, excludeTurns: true, ...common }), o.signal);
     } catch (e) { this.lost(e); throw e; }
-    this.loaded.add(threadId);
+    this.loaded.add(threadId); o.onSession?.(threadId);
 
     return new Promise<TurnResult>((resolve, reject) => {
       const stop = (): void => { const id = l.turnId; if (id) rpc.call('turn/interrupt', { threadId, turnId: id }, 5000).catch(() => undefined); l.done(new StoppedError()); };
@@ -64,7 +65,7 @@ export class CodexAgent extends Agent {
       } };
       this.live.set(threadId, l);
       o.signal?.addEventListener('abort', stop);
-      rpc.call<{ turn: { id: string } }>('turn/start', { threadId, input: [{ type: 'text', text: o.access === 'read' ? `${o.prompt}\n\n${LOOK_ONLY}` : o.prompt, text_elements: [] }], cwd: o.cwd, approvalPolicy, sandboxPolicy, ...(o.model ? { model: o.model } : {}), ...(o.effort ? { effort: o.effort } : {}) })
+      rpc.call<{ turn: { id: string } }>('turn/start', { threadId, input: [{ type: 'text', text: o.access === 'read' ? `${o.prompt}\n\n${LOOK_ONLY}` : o.prompt, text_elements: [] }, ...pictures(o.prompt).flatMap((x) => [{ type: 'text', text: caption(x), text_elements: [] }, { type: 'localImage', path: x.path }])], cwd: o.cwd, approvalPolicy, sandboxPolicy, ...(o.model ? { model: o.model } : {}), ...(o.effort ? { effort: o.effort } : {}) })
         .then((r) => { l.turnId = r.turn.id; }, (e: Error) => l.done(toError(e.message)));
     });
   }

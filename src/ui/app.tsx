@@ -3,6 +3,7 @@ import { useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from
 import { MODES, NAMES, VENDORS, type Choice } from '../core/types.js';
 import { StoppedError } from '../agents/base.js';
 import { prettyCommand } from '../core/gate.js';
+import { attach, clipboard } from '../core/images.js';
 import { VERSION } from '../core/version.js';
 import { COMMANDS, submit, type Ctx } from './commands.js';
 import { plain } from './ansi.js';
@@ -103,7 +104,7 @@ interface Pick { text: string; args?: string; help: string; tone?: Tone; /** a w
 /** What can follow "/" or "@". The exact name comes first, then names that start with your letters, then commands that mention them. */
 export function picks(typed: string, team?: Ctx['team']): Pick[] {
   const at = /^@(\w*)$/.exec(typed), slash = /^\/(\S*)$/.exec(typed);
-  if (at) return VENDORS.filter((v) => v.startsWith(at[1]!.toLowerCase())).map((v) => ({ text: `@${v}`, args: '<message>', help: `talk to ${NAMES[v]} directly, in your real folder`, tone: AI[v], open: true }));
+  if (at) return [...VENDORS.map((v) => ({ text: `@${v}`, args: '<message>', help: `talk to ${NAMES[v]} directly, in your real folder`, tone: AI[v], open: true })), { text: '@trio', args: '<question>', help: 'ask TRIO, also while the team works', tone: 'textLink' as const, open: true }].filter((x) => x.text.startsWith(`@${at[1]!.toLowerCase()}`));
   const line = /^\/(\S+)\s+((?:\S+\s+)*)(\S*)$/.exec(typed), cmd = line && COMMANDS.find((c) => c.name === line[1]!.toLowerCase());
   if (line && cmd?.fill) {
     const before = line[2]!.split(/\s+/).filter(Boolean), part = line[3]!.toLowerCase(), fit = cmd.fill(before, team).filter((x) => x.toLowerCase().startsWith(part));
@@ -130,7 +131,14 @@ function Input({ ctx, history, prompt, waits, width, rows, keep, pastedAt, onKey
     if (x.v[x.c - 1] === '\\') { set(`${x.v.slice(0, x.c - 1)}\n${x.v.slice(x.c)}`, x.c); return; }
     const line = pickd?.text ?? x.v;
     if (pickd?.open) { set(`${line} `); return; }
-    set(''); x.h = -1;
+    // Full paths of pictures become pictures, also in terminals that type a dragged file in letter by letter.
+    if (!line.startsWith('!') && /\.(?:png|jpe?g|gif|webp)\b/i.test(line) && /[\\/]/.test(line)) {
+      set(''); x.h = -1; redraw();
+      void attach(line, ctx.team.root).then((r) => { r.problems.forEach((t) => ctx.note('warn', t)); deliver(r.text); }); return;
+    }
+    set(''); x.h = -1; deliver(line);
+  };
+  const deliver = (line: string): void => {
     // An answer to a question is something you said too, so it stays on screen and in the saved chat like any message.
     if (prompt) { if (line.trim()) ctx.store.add({ t: 'msg', who: 'you', text: line }); prompt.done(line); return; }
     if (!line.trim()) { if (waits) ctx.store.takeBack(); return; }
@@ -147,7 +155,18 @@ function Input({ ctx, history, prompt, waits, width, rows, keep, pastedAt, onKey
     else if (letter === 'u') set(v.slice(c), 0); else if (letter === 'k') set(v.slice(0, c));
     else if (letter === 'w') { const left = v.slice(0, c).replace(/\S+\s*$/, ''); set(left + v.slice(c), left.length); }
   };
-  usePaste((t) => { insert(t.replace(/\r\n?/g, '\n')); redraw(); });
+  /** A picture from the clipboard. Reading it takes a second, and you can go on typing meanwhile. */
+  const picture = (quiet = false): void => {
+    if (!quiet) ctx.note('info', 'Looking for a picture in your clipboard...');
+    void clipboard().then((name) => { if (name) { const { v, c } = now.current; insert(`${c && !/\s$/.test(v.slice(0, c)) ? ' ' : ''}${name} `); redraw(); } else if (!quiet) ctx.note('info', 'There is no picture in your clipboard. You can also drag a file into this window.'); }, (e: Error) => ctx.note('warn', e.message));
+  };
+  usePaste((t) => {
+    // Some terminals send an empty paste when the clipboard holds only a picture.
+    if (!t.trim()) { if (!t) picture(true); else insert(t); redraw(); return; }
+    // A file you drag in comes as its path.
+    if (!/\n/.test(t.trim()) && /\.(?:png|jpe?g|gif|webp)["']?\s*$/i.test(t) && /[\\/]/.test(t)) { void attach(t, ctx.team.root).then((r) => { r.problems.forEach((x) => ctx.note('warn', x)); insert(r.text === t ? t : `${r.text.trim()} `); redraw(); }); return; }
+    insert(t.replace(/\r\n?/g, '\n')); redraw();
+  });
   useInput((input, key) => {
     if ((key.tab && key.shift) || lateAnswer(input)) return;
     ctx.store.poked = Date.now();
@@ -162,11 +181,14 @@ function Input({ ctx, history, prompt, waits, width, rows, keep, pastedAt, onKey
         else if (part < ' ') edit(String.fromCharCode(part.charCodeAt(0) + 96)); else insert(part);
       }
     } else if (key.return) { if (key.meta || key.shift) insert('\n'); else send(); }
+    else if ((key.ctrl || key.meta) && input === 'v') picture();
+    else if (key.ctrl && input === 's') { if (!ctx.team.sendNow()) ctx.note('info', 'No message is waiting. Ctrl+S sends one that is.'); }
     else if (key.ctrl && input && 'aejukw'.includes(input)) edit(input);
     else if (input === '\n') insert('\n');
     else if (key.tab) complete();
     else if (key.upArrow || key.downArrow) {
-      const list = menuFor(x.v);
+      const list = menuFor(x.v), back = key.upArrow && !x.v && !prompt && x.h === -1 ? ctx.team.takeBack() : null;
+      if (back !== null) { set(back); redraw(); return; }
       // A line you brought back with the arrows: they go on through what you typed before, until you change it.
       if (list.length && !(list[0]!.word && x.h >= 0)) x.m = x.m < 0 ? (key.upArrow ? list.length - 1 : 0) : (x.m + (key.upArrow ? list.length - 1 : 1)) % list.length;
       else {
@@ -196,7 +218,7 @@ function Input({ ctx, history, prompt, waits, width, rows, keep, pastedAt, onKey
       {show.rows.map((r, i) => <Text key={r.from} wrap="truncate-end">
         <T tone={kind && !prompt ? AI[kind] : 'borderFocused'} bold>{i || r.from ? ' ' : prompt ? '?' : shell ? '!' : SIGN.point} </T>
         {r.at ? <T>{r.text.slice(0, s.c - r.from)}<Cursor at={r.text[s.c - r.from]} />{r.text.slice(s.c - r.from + 1)}</T> : <T>{r.text}</T>}
-        {s.v ? null : <T tone="textHint">{prompt ? 'type or paste your answer, Enter to send' : waits ? 'what do you want to know about it?' : ctx.team.busy ? 'add a note for the team, or /stop' : 'what should we build?'}</T>}
+        {s.v ? null : <T tone="textHint">{prompt ? 'type or paste your answer, Enter to send' : waits ? 'what do you want to know about it?' : ctx.team.busy ? 'write to the team at any time, ask @trio, or /stop' : 'what should we build?'}</T>}
       </Text>)}
     </Box>
     {menu.slice(top, top + MENU).map((c, k) => { const on = k + top === m; return <Row key={c.text} chosen={on}><T tone={rowTone(on, c.tone ?? 'textLink')} bold={on}>{c.text}</T><T tone={rowTone(on, 'textHint')}>{` ${width < 76 ? '' : `${c.args ?? ''} `}`.padEnd(Math.max(1, (width < 76 ? 14 : 38) - c.text.length))}</T><T tone={on ? 'textMain' : 'textSecondary'}>{c.help}</T></Row>; })}

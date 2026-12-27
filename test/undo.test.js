@@ -28,13 +28,14 @@ test('undo takes the merge out, keeps uncommitted work, and can be taken back it
   await t.undo(); assert.match(t.said(), /no merge by the team to undo/);
   await t.resume(); assert.match(t.said(), /nothing to continue/);
 });
-test('undo refuses, and changes nothing, when it would lose your own edits, on another branch, or without a yes', async () => {
+test('undo changes nothing when it would lose your own edits or without a yes, and on another branch it takes the work out only there', async () => {
   const t = await merged(), tip = t.head();
   writeFileSync(join(t.repo.dir, 'src/pay.js'), 'my edit on top\n');
   await t.undo();
   assert.match(t.said(), /Could not undo/); assert.equal(t.head(), tip); assert.equal(readFileSync(join(t.repo.dir, 'src/pay.js'), 'utf8'), 'my edit on top\n');
   t.repo.g('checkout', '-q', '--', 'src/pay.js'); t.repo.g('checkout', '-q', '-b', 'other');
-  await t.undo(); assert.match(t.said(), /Switch back first/); assert.equal(t.head(), tip);
+  await t.undo(); assert.match(t.host.lastBody, /made on "main", but you are on "other"/); assert.equal(t.repo.g('rev-parse', 'HEAD~1').trim(), tip); assert.ok(!t.has('src/pay.js')); assert.equal(t.repo.g('rev-parse', 'main').trim(), tip, 'main keeps it');
+  t.repo.g('checkout', '-q', '-b', 'older', t.start); await t.undo(); assert.match(t.said(), /is in "main", and you are on "older", where it is not/);
   const kept = await merged('n'), at = kept.head();
   await kept.undo(); assert.equal(kept.head(), at); assert.match(kept.said(), /Nothing was changed/);
 });

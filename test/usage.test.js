@@ -22,7 +22,7 @@ test("Gemini's words about what is left become how much is used, like the others
 test('/usage prints each AI as soon as it answers, and says so when one tells nothing', async () => {
   const t = await make({ claude: async () => [], gpt: async () => [{ name: '5-hour', usedPercent: 34, resetsAt: Date.now() + 3600_000 }, { name: 'weekly', usedPercent: 100 }], gemini: async () => { await wait(300); throw new Error('no network'); } });
   const done = submit(t.c, '/usage'); await wait(100); assert.equal(t.said.length, 2, 'the slow one is not waited for'); await done; const s = t.said.join('\n');
-  assert.match(s, /\*\*GPT\*\* pro plan\n- 5-hour: ███░{7} 34% used, resets \S.*\n- weekly: █{10} 100% used/); assert.match(s, /\*\*Claude\*\*.*\n- Claude only tells this along with an answer/); assert.match(s, /\*\*Gemini\*\*.*\n- could not be read: no network/);
+  assert.match(s, /\*\*GPT\*\* pro plan\n- 5-hour: ███░{7} 34% used, 66% left, resets \S.*\n- weekly: █{10} 100% used, 0% left/); assert.match(s, /\*\*Claude\*\*.*\n- Claude only tells this along with an answer/); assert.match(s, /\*\*Gemini\*\*.*\n- could not be read: no network/);
   t.said.length = 0; t.team.auth.gpt = { installed: true, signedIn: false, subscription: false }; await submit(t.c, '/usage gpt'); assert.deepEqual(t.said, ['**GPT** is signed out. Run /login gpt']); await submit(t.c, '/usage x'); assert.match(t.said.at(-1), /Example: \/usage gpt/);
 });
 

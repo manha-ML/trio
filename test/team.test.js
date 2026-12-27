@@ -16,7 +16,7 @@ test('full team run: blind ideas, no self-scoring, fair owners, different review
   assert.deepEqual(t.team.run.tasks.map((x) => x.owner), ['gpt', 'claude', 'gemini']);
   for (const s of t.team.run.tasks) assert.notEqual(s.owner, s.reviewer);
   assert.equal(new Set(t.team.run.tasks.map((x) => x.reviewer)).size, 3, 'review work should be shared');
-  assert.ok(t.log.filter((x) => !/^T\d+$/.test(x.label)).every((x) => x.access === 'read'), 'only builders may write');
+  assert.ok(t.log.filter((x) => !/^(reviews )?T\d+$/.test(x.label)).every((x) => x.access === 'read'), 'only builders may write, and in auto mode a reviewer in its copy, which is put back afterwards');
   assert.ok(t.log.every((x) => x.label === 'manager' || x.cwd !== t.repo.dir), 'someone worked in the real folder');
   assert.equal(t.repo.g('branch', '--list', 'trio/*').trim(), '');
   assert.equal(t.repo.g('worktree', 'list').trim().split('\n').length, 1);
@@ -73,9 +73,9 @@ test('one AI giving a broken answer gets a chance to repair it, then the rest go
 });
 
 test('uncommitted work is never lost or silently ignored', async () => {
-  const t = await make({}, { 'not committed': 'x' });
+  let seen; const t = await make({ idea: (v, o) => { seen = readFileSync(join(o.cwd, 'src/index.js'), 'utf8'); return undefined; } }, { 'to this branch': 'n' });
   writeFileSync(join(t.repo.dir, 'src/index.js'), 'mine\n');
   await t.team.start(() => t.team.team('x'));
-  assert.equal(t.log.length, 0); assert.equal(readFileSync(join(t.repo.dir, 'src/index.js'), 'utf8'), 'mine\n');
+  assert.equal(seen, 'mine\n', 'the team works with it'); assert.match(t.text(), /with 1 that you changed and did not commit yet: src\/index\.js\. Nothing is committed now\. When the work is committed at the end, it goes in first/); assert.equal(readFileSync(join(t.repo.dir, 'src/index.js'), 'utf8'), 'mine\n'); assert.equal(t.repo.g('log', '--format=%s').trim(), 'start');
 });
 test('nothing is stored inside the project', () => { assert.ok(readdirSync(HOME).includes('projects')); });

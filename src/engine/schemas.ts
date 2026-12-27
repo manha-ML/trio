@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { Vendor } from '../core/types.js';
+import type { ModelInfo, Vendor } from '../core/types.js';
 
 export const KINDS = ['frontend', 'backend', 'data', 'infra', 'tests', 'docs', 'design', 'bugfix', 'refactor', 'other'] as const;
 const kind = z.enum(KINDS).catch('other');
@@ -13,7 +13,12 @@ export function severityOf(v: unknown): Severity {
 }
 const severity = z.unknown().optional().transform(severityOf);
 
-export const Route = z.object({ route: z.enum(['answer', 'solo', 'team']), reply: z.string().default(''), brief: z.string().default(''), kind, why: z.string().default('') });
+export const Route = z.object({ route: z.enum(['answer', 'direct', 'finish', 'solo', 'team']), reply: z.string().default(''), brief: z.string().default(''), kind, why: z.string().default(''), /** for "finish": the user does not want it on the branch it would go to */ new_branch: z.boolean().default(false) });
+/** TRIO's own short answers. They only ever inform: nothing in them is taken for the user's word. */
+export const Heard = z.object({ reply: z.string().default(''), pass: z.boolean().default(true) });
+export const Explained = z.object({ what: z.string().min(1), fix: list });
+export const Stuck = z.object({ hint: z.string().default(''), why: z.string().default('') });
+export const Tip = z.object({ advice: z.string().min(1), why: z.string().default('') });
 export const Proposal = z.object({
   approach: z.string().min(1),
   decisions: z.array(z.object({ topic: z.string(), choice: z.string(), why: z.string() })).default([]),
@@ -40,6 +45,23 @@ export const SignOff = z.object({
   agree: z.boolean(), blocking: z.string().nullable().default(null),
   bids: z.array(z.object({ task: z.string(), confidence: z.coerce.number().min(1).max(5), reason: z.string().default(''), risk: z.string().default(''), /** which of its own models it would use, when you left that to it */ model: z.unknown().optional().transform((v) => (typeof v === 'string' ? v.trim() : '')), effort: z.unknown().optional().transform((v) => (typeof v === 'string' ? v.trim() : '')) })).default([]),
 });
+const word = z.unknown().optional().transform((v) => (typeof v === 'string' ? v.trim() : ''));
+/** Which AI builds which task, with which of its models. */
+export const Staff = z.object({ tasks: z.array(z.object({ task: z.string(), who: z.string().transform((v) => v.trim().toLowerCase()), model: word, effort: word, why: z.string().default('') })) });
+export type Staff = z.infer<typeof Staff>;
+/** Every task needs somebody who can work today, with a model that this AI really has. "models": what each one can choose from; empty when there is no choice. */
+export function staffProblems(s: Staff, ids: string[], models: Partial<Record<Vendor, ModelInfo[]>>): string[] {
+  const out: string[] = [], who = Object.keys(models);
+  for (const id of ids) {
+    const x = s.tasks.find((t) => t.task === id);
+    if (!x) { out.push(`${id} has nobody. Name one AI for it.`); continue; }
+    if (!who.includes(x.who)) { out.push(`${id}: "${x.who}" cannot work now. Choose from: ${who.join(', ')}.`); continue; }
+    const list = models[x.who as Vendor]!;
+    if (x.model && list.length && !modelIn(list, x.model)) out.push(`${id}: ${x.who} has no model "${x.model}". Choose from: ${list.map((m) => m.id).join(', ')}.`);
+  }
+  return out;
+}
+export const modelIn = (list: ModelInfo[], name: string): ModelInfo | undefined => list.find((m) => m.id !== 'default' && [m.id, m.name].some((x) => x.toLowerCase() === name.toLowerCase()));
 export const Work = z.object({ status: z.enum(['done', 'blocked']), summary: z.string().default(''), verified: list, left_out: list, question: z.string().nullable().default(null) });
 export const Review = z.object({ verdict: z.enum(['approve', 'changes']), summary: z.string().default(''), issues: z.array(z.object({ severity, file: z.string().default(''), text: z.string() })).default([]) });
 export const Closing = z.object({ commit: z.string().default(''), headline: z.string(), changed: list, how_to_try: list, caveats: list });
@@ -80,14 +102,18 @@ export function planProblems(p: Plan): string[] {
 }
 
 export type TaskStatus = 'waiting' | 'working' | 'checking' | 'reviewing' | 'merged' | 'failed' | 'skipped';
-export interface TaskState { id: string; owner: Vendor; reviewer: Vendor | null; status: TaskStatus; why: string; round: number; /** the AI whose own choice of model failed on this task, so it goes on with its usual one */ usual?: Vendor; summary?: string; session?: string; note?: string; /** finished without changing a file, so the report is the result */ report?: boolean; /** no other AI was free to look at it */ unreviewed?: boolean }
+export interface TaskState { id: string; owner: Vendor; reviewer: Vendor | null; status: TaskStatus; why: string; round: number; /** how many of your messages its builder has been given */ told?: number; /** TRIO's own idea was tried once, after it was not accepted */ helped?: boolean; /** what the manager chose for it. Counts only while that AI has the task */ pick?: { who: Vendor; model: string; effort: string }; /** the AI whose model for this task failed, so it goes on with its usual one */ usual?: Vendor; summary?: string; session?: string; note?: string; /** finished without changing a file, so the report is the result */ report?: boolean; /** no other AI was free to look at it */ unreviewed?: boolean }
 export type RunStatus = 'planning' | 'planned' | 'building' | 'ready' | 'merged' | 'discarded' | 'undone' | /** finished, and no file had to change */ 'reported';
 export interface Run {
   id: string; goal: string; base: string; startBranch: string; status: RunStatus; solo: boolean; createdAt: string;
   proposals: Partial<Record<Vendor, Proposal>>; critiques: Partial<Record<Vendor, { map: Record<string, Vendor>; c: Critique }>>;
   plan: Plan | null; signoffs: Partial<Record<Vendor, SignOff>>; tasks: TaskState[]; notes: string[]; turns: number;
+  /** How many of your messages were built in after all tasks were joined. */
+  heard?: number;
   /** Checks that already failed before anyone touched the code. They are reported, not blamed on a task. */
   brokenBefore: string[];
+  /** "base" is trio's private copy of your files as they were at the start, with changes you had not committed. "from" is your last commit then, if there was one. */
+  own?: { from: string | null; files: number };
   /** Who had no part in the plan, and why. */
   missing?: Partial<Record<Vendor, string>>;
   /** Checks that fail now that everything is joined. */

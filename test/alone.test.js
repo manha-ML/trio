@@ -28,20 +28,19 @@ test('the careful modes and "trio run" still ask before building and merging', a
 
 test('/btw answers while the team works: read-only, on its own, and out of the shared chat', async () => {
   let free; const gate = new Promise((ok) => { free = ok; }), shown = [], saved = [], notes = [];
-  const t = await make({ btw: (v, o) => ({ text: `${v} says: whole rupees` }), T1: async () => { await gate; } }, {}, { mode: 'auto', cfg }); t.team.onItsOwn = true;
+  const t = await make({ trio: () => ({ text: 'whole rupees' }), T1: async () => { await gate; } }, {}, { mode: 'auto', cfg }); t.team.onItsOwn = true;
   t.team.memory = { since: () => 'You: use rupees', length: 3 }; t.team.on('event', (e) => { if (e.t === 'msg') saved.push(e); });
   const c = { team: t.team, store: { add: (e, save) => shown.push([e, save]) }, note: (l, x) => notes.push(x), say() {} };
   const run = t.team.start(() => t.team.team('Build a shop and commit it')); for (let i = 0; i < 200 && !t.log.some((x) => x.label === 'T1'); i++) await wait(20);
   await submit(c, '/btw what are prices in?'); assert.equal(t.team.busy, true, 'the team goes on'); assert.deepEqual(t.team.run.notes, [], 'it is no note for the team');
-  assert.equal(shown[0][0].text, 'claude says: whole rupees'); assert.equal(shown[0][0].role, 'btw'); assert.equal(shown[0][1], false, 'not saved in the chat'); assert.ok(!saved.some((e) => /whole rupees/.test(e.text)));
-  const asked = t.log.find((x) => x.label === 'btw'); assert.equal(asked.access, 'read'); assert.equal(asked.session, undefined); assert.match(asked.prompt, /what are prices in\?/); assert.match(asked.prompt, /Build a shop[\s\S]*T1 Shared types/); assert.match(asked.prompt, /use rupees/);
-  await submit(c, '/btw @gpt and tax?'); assert.equal(shown[1][0].who, 'gpt'); await submit(c, '/btw'); assert.match(notes.at(-1), /Example: \/btw/);
-  t.team.auth.gemini = { installed: true, signedIn: false, subscription: false }; await submit(c, '/btw @gemini hi'); assert.match(notes.at(-1), /Gemini is signed out/);
+  assert.deepEqual([shown[0][0].who, shown[0][0].text], ['trio', 'whole rupees'], 'TRIO answers'); assert.equal(shown[0][1], false, 'not saved in the chat'); assert.ok(!saved.some((e) => /whole rupees/.test(e.text)));
+  const asked = t.log.find((x) => x.label === 'trio'); assert.equal(asked.access, 'read'); assert.equal(asked.session, undefined); assert.match(asked.prompt, /what are prices in\?/); assert.match(asked.prompt, /Build a shop[\s\S]*T1 Shared types/); assert.match(asked.prompt, /use rupees/);
+  await submit(c, '/btw @gpt and tax?'); assert.equal(shown[1][0].who, 'trio', 'only TRIO answers here'); assert.ok(!t.log.some((x) => x.label === 'btw')); await submit(c, '/btw'); assert.match(notes.at(-1), /Example: \/btw/);
   free(); await run; assert.equal(t.team.run.status, 'merged', 'the run was not disturbed');
 });
 test('/btw also works before anything else, leaves out keys, never raises a question, and stays small', async () => {
-  let free; const hold = new Promise((ok) => { free = ok; }), t = await make({ btw: async () => { await hold; return { text: 'ok' }; } }, {}, { cfg });
+  let free; const hold = new Promise((ok) => { free = ok; }), t = await make({ trio: async () => { await hold; return { text: 'ok' }; } }, {}, { cfg });
   const key = ['sk', 'ant', 'b'.repeat(40)].join('-'), open = [1, 2, 3].map(() => t.team.btw(`what is ${key}?`)); await assert.rejects(t.team.btw('one more'), /Three side questions/); free(); await Promise.all(open); assert.ok(!t.log.some((x) => x.prompt.includes(key)));
-  assert.equal((await t.team.btw('again')).text, 'ok', 'free again');
-  const asked = [], g = new Gate('ask', { approve: async (r) => { asked.push(r); return { allow: true }; } }); assert.equal((await g.request({ vendor: 'claude', label: 'btw', access: 'read', cwd: t.repo.dir, kind: 'read', title: 'Read .env', paths: ['.env'] })).allow, false); assert.equal(asked.length, 0);
+  assert.equal(await t.team.btw('again'), 'ok', 'free again');
+  const asked = [], g = new Gate('ask', { approve: async (r) => { asked.push(r); return { allow: true }; } }); assert.equal((await g.request({ vendor: 'claude', label: 'trio', access: 'read', cwd: t.repo.dir, kind: 'read', title: 'Read .env', paths: ['.env'] })).allow, false); assert.equal(asked.length, 0);
 });

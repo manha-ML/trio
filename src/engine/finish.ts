@@ -19,6 +19,7 @@ export const forbidden = (f: string): boolean => secretFile(f) || /^(google-serv
 export interface Last {
   tree: string; /** what the commit goes on top of: where the work started, or what the team pushed there before the review */ start: string; /** commits by the team that stay in the branch */ ahead: number; /** only steps in between by trio, which the clean commit replaces */ steps: string | null; /** this very commit is already there */ commit: string | null; /** and on the server, in this branch */ sent: boolean; server: { name: string; url: string } | null;
   branch: string; /** where the name comes from */ named: 'you' | 'order' | 'here'; /** a branch that was named, but that your own words also rule out */ against: string; /** your words speak of another branch, and it is not clear which */ unsure: boolean; fresh: boolean; message: string; stat: string;
+  /** both can be joined with a merge commit, because you are on that branch */ join: boolean; /** files of yours from before the start that go in first, as a commit of their own. Null when there are none */ own: number | null; /** there is no commit in the project yet */ unborn: boolean;
   main: { name: string; /** why it cannot simply move forward */ not: string; /** this work is in it already, on the server when there is one */ done: boolean } | null;
   /** files that must not be committed, and files where something looks like a key */ refused: string[]; keys: string[];
   /** your own earlier commits that go along */ along: number; /** why nothing can be committed at all */ stop: string;
@@ -34,7 +35,7 @@ export async function look(git: Git, run: Run): Promise<Last> {
   const copy = `refs/heads/trio/${run.id}/main`, at = run.done?.commit ?? await git.hash(copy);
   if (!at) throw new Error('The finished work of that run is not there any more.');
   // Starting git takes a moment each time, so whatever does not need another answer first is asked at the same time.
-  const [tree, here, heads] = await Promise.all([git.hash(`${at}^{tree}`), git.branch(), git.try(['for-each-ref', '--format=%(refname:lstrip=2)', 'refs/heads'])]), base = run.base;
+  const [tree, here, heads] = await Promise.all([git.hash(`${at}^{tree}`), git.branch(), git.try(['for-each-ref', '--format=%(refname:lstrip=2)', 'refs/heads'])]);
   const names = new Set(heads.out.split('\n').map((x) => x.trim()));
   const valid = async (n: string | null | undefined): Promise<string | null> => (n && !/^(?:trio\/\d|HEAD$|-)/.test(n) && (await git.try(['check-ref-format', '--branch', n])).ok ? n : null);
   const known = (n: string): boolean => names.has(n), words = [run.goal.split(ORDER)[0]!, ...run.notes];
@@ -45,8 +46,12 @@ export async function look(git: Git, run: Run): Promise<Last> {
   // Never a branch you ruled out: then the work gets one of its own, as when you ask for a new one without a name.
   const you = given ?? (!order && (against || newBranch(words.join('\n\n')) || no.has(run.startBranch)) ? await freshName(git, run) : null);
   const branch = you ?? order ?? run.startBranch, server = await git.server(branch);
-  const [tip, there, name, files, old, stat, diff] = await Promise.all([git.hash(`refs/heads/${branch}`), server && git.hash(`refs/remotes/${server.name}/${branch}`), git.mainBranch(server?.name ?? null), git.changed(base, at),
-    server ? git.unsent(base, server.name) : { count: 0, files: [] as string[] }, git.try(['diff', '--no-color', '--stat=90', base, at]), git.try(['diff', '--no-color', '--no-renames', '-U0', base, at])]);
+  // You committed your own open changes while the team worked: the same files, so the work goes on top of your commit.
+  const [yoursNow, atStart] = run.own ? await Promise.all([git.hash(`refs/heads/${branch}^{tree}`), git.hash(`${run.base}^{tree}`)]) : [null, null];
+  const base = (yoursNow && yoursNow === atStart && await git.hash(`refs/heads/${branch}`)) || run.base, own = base === run.base && run.own ? run.own : null;
+  const [tip, there, name, files, old, stat, diff, ownDiff, head] = await Promise.all([git.hash(`refs/heads/${branch}`), server && git.hash(`refs/remotes/${server.name}/${branch}`), git.mainBranch(server?.name ?? null), git.changed(base, at),
+    server ? git.unsent(base, server.name) : { count: 0, files: [] as string[] }, git.try(['diff', '--no-color', '--stat=90', base, at]), git.try(['diff', '--no-color', '--no-renames', '-U0', base, at]),
+    own && !run.done ? git.try(['diff-tree', '--root', '--no-commit-id', '-r', '-p', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '-U0', base]) : null, git.head()]);
   /** The very same commit, made earlier: the same files on the same start. */
   const same = async (c: string | null): Promise<boolean> => {
     if (!c || c === base) return false; if (c === run.done?.commit) return true;
@@ -68,14 +73,14 @@ export async function look(git: Git, run: Run): Promise<Last> {
   if (branch === '(detached)') stop = 'You are not on a branch, and the work order names none.';
   else if (run.reviewed && !run.done && at !== run.reviewed) stop = 'The files changed after the final review.';
   else if (!tipFits && !(run.done && await has(tip))) stop = `"${branch}" has other commits by now, so one clean commit on top of ${start.slice(0, 7)} does not fit there.${branch === here ? ' /merge joins both with a merge commit.' : ''}`;
-  else if (!thereFits && !sent) stop = `"${branch}" on ${server!.name} has other commits by now.`;
+  else if (!thereFits && !sent) stop = `"${branch}" on ${server!.name} has other commits by now.${run.done ? ' Your commit is safe here. !git pull joins both, then !git push.' : ''}`;
   const main = !name || name === branch ? null : { name, done, not: done || mainFits.every(Boolean) ? '' : `${name} has other commits by now, so it cannot be fast-forwarded` };
   /** An .npmrc is often only settings. What counts is the one that would be committed. */
   const plain = new Set<string>(); for (const f of new Set([...files, ...old.files])) if (/(^|\/)\.npmrc$/i.test(f)) { const r = await git.try(['show', `${at}:${f}`]); if (r.ok && noLogin(r.out) && !old.files.includes(f)) plain.add(f); }
   const safe = (f: string): boolean => !forbidden(f) || plain.has(f);
   return {
-    tree: tree!, start, steps, ahead: start === base ? 0 : Number((await git.try(['rev-list', '--count', `${base}..${start}`])).out.trim()) || 0, commit, sent, server, branch, named: you ? 'you' : order ? 'order' : 'here', against, unsure: !you && !order && elsewhere(words, branch, known), fresh: !tip, message: message(run), main, stop, along: old.count,
-    stat: stat.out.trimEnd(), keys: keysIn(diff.out),
+    tree: tree!, start, steps, ahead: start === base ? 0 : Number((await git.try(['rev-list', '--count', `${base}..${start}`])).out.trim()) || 0, commit, sent, server, branch, named: you ? 'you' : order ? 'order' : 'here', against, unsure: !you && !order && elsewhere(words, branch, known), fresh: !tip, message: message(run), main, stop, join: Boolean(stop) && !tipFits && branch === here && !run.done, own: own && !commit ? own.files : null, unborn: !head, along: old.count - (own && !commit && old.count ? 1 : 0),
+    stat: stat.out.trimEnd(), keys: [...new Set([...keysIn(diff.out), ...keysIn(ownDiff?.out ?? '')])],
     refused: [...files.filter((f) => !safe(f)), ...old.files.filter((f) => !safe(f)).map((f) => `${f} (in an earlier commit of yours that is not on ${server!.name} yet)`)],
   };
 }
@@ -98,10 +103,10 @@ export interface Landed { commit: string; pushed: boolean; main: boolean; /** yo
  * is in your branch, so nothing gets lost when the push does not work.
  */
 export async function land(git: Git, run: Run, last: Last, how: How, made: (l: Landed) => void): Promise<Landed> {
-  const before = (await git.head())!, here = await git.branch(), commit = last.commit ?? await git.single(last.tree, last.start, last.message);
-  const first = await git.forward(last.branch, commit, last.steps);
+  const here = await git.branch(), commit = last.commit ?? await git.single(last.tree, last.start, last.message), own = run.own ? { base: run.base, from: run.own.from } : null;
+  const first = await git.forward(last.branch, commit, last.steps, own);
   if (!first.ok) throw new Error(`Nothing was committed or pushed: ${short(first.err)}${here === last.branch ? '\nThe work is kept. Commit your own changes or put them away, then /finish.' : ''}`);
-  const l: Landed = { commit, pushed: run.done?.pushed ?? false, main: run.done?.main ?? false, moved: here === last.branch && before !== commit ? { branch: here, before } : null, problems: [] };
+  const l: Landed = { commit, pushed: run.done?.pushed ?? false, main: run.done?.main ?? false, moved: first.moved ? { branch: last.branch, before: first.moved } : null, problems: [] };
   made(l);
   const main = how.main ? last.main?.name : undefined;
   if (last.server && how.push) {
@@ -115,8 +120,8 @@ export async function land(git: Git, run: Run, last: Last, how: How, made: (l: L
     if (!(await git.try(['config', '--get', `branch.${last.branch}.merge`])).out.trim()) await git.try(['branch', '-q', `--set-upstream-to=${last.server.name}/${last.branch}`, last.branch]);
   }
   if (main) {
-    const r = await git.forward(main, commit);
-    if (r.ok) { l.main = true; if (here === main && before !== commit) l.moved = { branch: main, before }; }
+    const r = await git.forward(main, commit, null, own);
+    if (r.ok) { l.main = true; if (r.moved) l.moved = { branch: main, before: r.moved }; }
     else if (l.pushed) { l.main = true; l.problems.push(`"${main}" is up to date on ${last.server!.name}, but not in your own folder: ${short(r.err)}`); }
     else l.problems.push(`"${main}" stayed as it was: ${short(r.err)}`);
   }
