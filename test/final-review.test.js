@@ -40,7 +40,7 @@ test('what stays open is said before you merge and in the report; a light counci
     'final review': () => j({ verdict: 'changes', summary: 'no', issues: [issue('blocker', 'money is lost')] }),
     'joint fix': (v, o) => { writeFileSync(join(o.cwd, 'try.txt'), 'x\n'); return j({ status: 'done', summary: 'tried' }); },
   }, { 'to this branch': 'n' }, { cfg: { council: 'light' } });
-  await t.team.start(() => t.team.team('Build a shop'));
+  await t.team.start(() => t.team.team('Build a shop and commit it'));
   assert.equal(t.team.run.status, 'ready', t.text());
   assert.equal(t.log.filter((x) => x.label === 'final review').length, 2, 'one look, one more after the fix, then it stops');
   assert.match(t.host.lastBody, /Still open[\s\S]*money is lost/); assert.match(t.log.find((x) => x.label === 'report').prompt, /money is lost/);
@@ -53,7 +53,7 @@ test('when nobody is free for the second look, the problem stays open instead of
     'final review': () => { if (++looks > 2) throw new LimitError('no quota', Date.now() + 3600_000); return j({ verdict: 'changes', summary: 'no', issues: [issue('major', 'money is lost')] }); },
     'joint fix': (v, o) => { writeFileSync(join(o.cwd, 'try.txt'), 'x\n'); return j({ status: 'done', summary: 'tried' }); },
   }, { 'to this branch': 'n' });
-  await t.team.start(() => t.team.team('Build a shop'));
+  await t.team.start(() => t.team.team('Build a shop and commit it'));
   assert.equal(t.team.run.status, 'ready', t.text()); assert.equal(t.team.run.open.length, 2);
   assert.match(t.host.lastBody, /money is lost \(a fix was made, but nobody was free to check it\)/);
 });
@@ -65,7 +65,7 @@ test('a fix to the joined work is still reviewed when trio was stopped right aft
     'final review': () => { if (!stopped) { stopped = true; t.team.stop(); } return undefined; },
   }, { 'to this branch': 'n' });
   t.team.checks = async (d) => (/main$/.test(d) && red && t.log.some((x) => x.label === 'T1') ? [{ cmd: 'npm test', ok: false, tail: 'boom' }] : []);
-  await t.team.start(() => t.team.solo('one small thing')); assert.equal(t.team.run.jointFix, true, t.text()); assert.notEqual(t.team.run.status, 'ready');
+  await t.team.start(() => t.team.solo('one small thing, and commit it')); assert.equal(t.team.run.jointFix, true, t.text()); assert.notEqual(t.team.run.status, 'ready');
   const before = t.log.filter((x) => x.label === 'final review').length;
   await t.team.start(() => t.team.resume()); assert.equal(t.team.run.status, 'ready', t.text());
   assert.ok(t.log.filter((x) => x.label === 'final review').length > before, 'the fix is looked at after the break');

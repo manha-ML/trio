@@ -7,7 +7,7 @@ import { HOME, PLAN, make } from './helpers/shop.js';
 
 test('full team run: blind ideas, no self-scoring, fair owners, different reviewer, clean merge', async () => {
   const t = await make({}, { 'to this branch': 'p' });
-  await t.team.start(() => t.team.team('Build a shop'));
+  await t.team.start(() => t.team.team('Build a shop and commit it'));
   assert.doesNotMatch(t.text(), /missed this step/); assert.equal(Object.keys(t.team.run.signoffs).length, 3, 'every vote counts');
   assert.equal(t.team.run.status, 'merged', t.text());
   for (const f of ['types', 'cart', 'pay']) assert.ok(existsSync(join(t.repo.dir, 'src', `${f}.js`)));
@@ -46,7 +46,7 @@ test('advisor and team can send the plan back; code refuses oversized or circula
     advise: () => (++adv === 1 ? j({ verdict: 'revise', concerns: [{ severity: 'blocker', text: 'no refunds', fix: 'add' }], note: 'n' }) : undefined),
     'gemini:sign-off': () => (++signs === 1 ? j({ agree: false, blocking: 'loses money', bids: [] }) : undefined),
   }, { 'to this branch': 'n' });
-  await t.team.start(() => t.team.team('Build a shop'));
+  await t.team.start(() => t.team.team('Build a shop and commit it'));
   const p = t.log.filter((x) => x.label === 'plan');
   assert.match(p[1].prompt, /size L/); assert.match(p[2].prompt, /no refunds/); assert.match(p[3].prompt, /loses money/);
   assert.equal(t.team.run.status, 'ready', t.text());
@@ -75,7 +75,7 @@ test('one AI giving a broken answer gets a chance to repair it, then the rest go
 test('uncommitted work is never lost or silently ignored', async () => {
   let seen; const t = await make({ idea: (v, o) => { seen = readFileSync(join(o.cwd, 'src/index.js'), 'utf8'); return undefined; } }, { 'to this branch': 'n' });
   writeFileSync(join(t.repo.dir, 'src/index.js'), 'mine\n');
-  await t.team.start(() => t.team.team('x'));
+  await t.team.start(() => t.team.team('x, and commit it'));
   assert.equal(seen, 'mine\n', 'the team works with it'); assert.match(t.text(), /with 1 that you changed and did not commit yet: src\/index\.js\. Nothing is committed now\. When the work is committed at the end, it goes in first/); assert.equal(readFileSync(join(t.repo.dir, 'src/index.js'), 'utf8'), 'mine\n'); assert.equal(t.repo.g('log', '--format=%s').trim(), 'start');
 });
 test('nothing is stored inside the project', () => { assert.ok(readdirSync(HOME).includes('projects')); });

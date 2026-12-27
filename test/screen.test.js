@@ -65,12 +65,12 @@ test('a team run shows its step, its progress and who does what, also in a small
   assert.deepEqual(['1. Ideas', '6. Who builds what', 'Who builds it', '7. Building', 'Building', '8. Final check', 'Final review', 'Continuing: x'].map(stepOf), [0, 5, 5, 6, 6, 7, 7, -1]);
   let go; const hold = new Promise((r) => { go = r; });
   const { term, team } = await start({ columns: 60, rows: 24 }, { T2: async () => { await hold; return undefined; }, T3: async () => { await hold; return undefined; } });
-  await team.refreshAuth(); void team.start(() => team.team('Build a shop'));
+  await team.refreshAuth(); void team.start(() => team.team('Build a shop and commit it'));
   await term.see(/Build this\?/, 15000); assert.match(term.text(), /▸ Assign +step 6 of 8/); assert.match(term.text(), /3\. One plan +Claude decides/); await wait(700); await term.key(ENTER);
   for (let i = 0; i < 3 && !/of 3 tasks/.test(term.text()); i++) { await wait(900); if (/Correct\?/.test(term.text())) await term.key(ENTER); }
   await term.see(/1 of 3 tasks/, 20000); await term.see(/T2 +Cart +Claude +building/);
   const live = term.text().split('\n').slice(-16); assert.ok(live.every((l) => [...l].length <= 60), 'nothing runs over the edge');
-  go(); await term.see(/to this branch/, 30000); assert.match(term.text(), /src\/pay\.js +\| 1 \+/);
+  go(); await term.see(/to this branch/, 30000); assert.match(term.text(), /src\/cart\.js +\| 1 \+/);
   team.stop(); term.close();
 });
 
@@ -85,7 +85,7 @@ test('a message on its way stands above the input with its keys: the up arrow br
   const { term, team } = await start({ columns: 110, rows: 40 }, { T1: async (v, o) => { if (!n++) await stop(o); return undefined; } }); team.cutMs = 10; await team.refreshAuth(); team.setMode('auto'); team.onItsOwn = true; void team.start(() => team.solo('Build the types'));
   await term.see(/T1 .*building/, 15000); await term.key('use whole rupes'); await term.key(ENTER); await term.see(/your message "use whole rupes" +\w+ gets it after this step/); await term.see(/↑ edit it · Ctrl\+S send it now, which interrupts whoever builds/);
   await term.key('\x1b[A'); await term.see(/❯ use whole rupes/); assert.deepEqual(team.run.notes, []); await term.key('\x7f'); await term.key('\x7f'); await term.key('ees'); await term.key(ENTER); await term.see(/your message "use whole rupees"/); assert.deepEqual(team.run.notes, ['use whole rupees']);
-  await term.key('\x13'); await term.see(/stops for a moment to read it/); await term.see(/has your message: "use whole rupees"/); await term.see(/Commit to this branch\?|Finished|Commit and push/, 20000); team.stop(); term.close();
+  await term.key('\x13'); await term.see(/stops for a moment to read it/); await term.see(/has your message: "use whole rupees"/); await term.see(/In your folder now: src\/types\.js/, 20000); team.stop(); term.close();
 });
 
 test('a picture you drag into the window becomes a short name, and @ offers TRIO', async () => {

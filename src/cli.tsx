@@ -67,6 +67,8 @@ class PlainHost implements Host {
   async approve(): Promise<{ allow: boolean; message: string }> { return { allow: false, message: 'Nobody is here to approve this. Find another way, or leave it out and say so.' }; }
   async choose(q: string, c: { key: string; label: string }[], body?: string): Promise<string> {
     if (body) console.log(recolour(body));
+    // Nobody is here to say yes to a commit, but the work itself is wanted.
+    if (c.some((x) => x.key === 'f')) return 'f';
     if (c.some((x) => x.key === 'n' && /do nothing$/.test(x.label))) return 'n';
     if (q.includes('still not accepted')) return 's';
     if (this.yes) return c[0]!.key;

@@ -31,7 +31,7 @@ test('a read-only task is accepted on its report, and the next tasks get to read
 test('a task that turns out to need no change is judged by another AI, not failed', async () => {
   let asked = 0; const t = await make({ T1: () => report('It already works, I ran it'), 'reviews T1': (v, o) => { asked++; assert.match(o.prompt, /done without a change/); } }, { 'to this branch': 'p' });
   await t.team.start(() => t.team.solo('check that the shop starts'));
-  assert.equal(asked, 1); assert.doesNotMatch(t.host.asked.join('\n'), /still not accepted|to this branch/); assert.match(t.text(), /No file had to change, so there is nothing to merge/);
+  assert.equal(asked, 1); assert.doesNotMatch(t.host.asked.join('\n'), /still not accepted|to this branch/); assert.match(t.text(), /Finished\. No file had to change\./);
   assert.equal(t.team.run.status, 'reported'); await t.team.start(() => t.team.merge()); assert.match(t.text(), /That run changed no file/); await t.team.start(() => t.team.resume()); assert.match(t.text(), /There is nothing to continue/);
   // The reviewer can still say that work is missing, and then it goes back like any other.
   let round = 0; const again = await make({ T1: (v, o) => (round++ ? undefined : report('Nothing to do')), 'reviews T1': () => (round === 1 ? j({ verdict: 'changes', summary: 'no', issues: [{ severity: 'blocker', file: '', text: 'the types are missing' }] }) : undefined) }, { 'to this branch': 'p' });

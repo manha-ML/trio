@@ -101,9 +101,9 @@ export const COMMANDS: Command[] = [
   { name: 'resume', args: '[number]', help: 'continue the last team run, or the one you name', run: (c, a) => c.team.start(() => c.team.resume(a)) },
   { name: 'stop', help: 'stop everyone (or press Esc twice)', live: true, run: (c) => { c.store.cancelAll(); c.team.stop(); } },
   { name: 'diff', help: 'what the team changed', live: true, run: async (c) => c.store.add({ t: 'raw', text: await c.team.diff() }) },
-  { name: 'finish', args: '[number]', help: 'commit and push finished work, also from an earlier run', fill: (b, t) => (b.length ? [] : t?.waiting().map((r) => r.id) ?? []), run: (c, a) => c.team.start(() => c.team.reopen(a)) },
+  { name: 'finish', args: '[number]', help: 'what to do with finished work that waits, also from an earlier run', fill: (b, t) => (b.length ? [] : t?.waiting().map((r) => r.id) ?? []), run: (c, a) => c.team.start(() => c.team.reopen(a)) },
   { name: 'merge', help: 'only bring the result into your branch, with a merge commit', run: (c) => c.team.start(() => c.team.merge()) },
-  { name: 'undo', help: 'take the last merge back out of your branch', run: (c) => c.team.start(() => c.team.undo()) },
+  { name: 'undo', help: 'take the last work of the team back out', run: (c) => c.team.start(() => c.team.undo()) },
   { name: 'discard', help: 'throw the result away', run: async (c) => { if (await c.store.menu('Throw away everything the team did in this run? This cannot be undone.', [{ key: 'n', label: 'No, keep it', best: true }, { key: 'y', label: 'Yes, throw it away' }]) === 'y') await c.team.start(() => c.team.discard()); } },
   { name: 'status', help: 'sign-in, models and settings', live: true, run: async (c) => {
     await c.team.refreshAuth();

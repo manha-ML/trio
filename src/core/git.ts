@@ -1,4 +1,5 @@
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { HOME } from './config.js';
 import { run } from './proc.js';
@@ -22,8 +23,12 @@ const NO_HOOKS = ['-c', `core.hooksPath=${join(HOME, 'no-hooks').replace(/\\/g, 
 /** Your files as they were when the work started: a commit that only trio knows, on top of "from", your last own commit. Null when the project had none. */
 export interface Own { base: string; from: string | null }
 
+/** Folders that programs fill by themselves. */
+const JUNK = ['node_modules', '.venv', 'venv', '__pycache__', '.next', '.gradle', '.trio'];
+
 export class Git {
-  constructor(public readonly root: string) {}
+  /** "store": for a folder without git, trio's own store, which lies outside of it. The folder itself gets no .git and nothing changes in it. */
+  constructor(public readonly root: string, public readonly store: string | null = null) {}
   /** Told which new files were kept out of a commit. */
   onLeftOut: (files: string[]) => void = () => {};
 
@@ -31,15 +36,35 @@ export class Git {
     const r = await run('git', ['rev-parse', '--show-toplevel'], { cwd });
     return r.code === 0 ? new Git(r.out.trim()) : null;
   }
-  static async init(cwd: string): Promise<Git> {
-    const g = new Git(cwd);
-    await g.must(['init', '-b', 'main']);
+  /** For a folder without git: the same work with copies, a review and /undo, and no trace of git in the folder. */
+  static async apart(root: string, store: string): Promise<Git> {
+    const g = new Git(root, store);
+    if (!existsSync(join(store, 'HEAD'))) {
+      mkdirSync(store, { recursive: true, mode: 0o700 }); await g.must(['init', '-q', '-b', 'main']); await g.must(['config', 'core.autocrlf', 'false']);
+      mkdirSync(join(store, 'info'), { recursive: true }); writeFileSync(join(store, 'info', 'exclude'), `${JUNK.map((x) => `${x}/`).join('\n')}\n.DS_Store\nThumbs.db\n`);
+    }
     return g;
   }
+  /** Why a folder without git should not be copied as one project, or nothing. */
+  static notOne(root: string): string {
+    if (resolve(root) === resolve(homedir()) || dirname(resolve(root)) === resolve(root)) return 'This is not the folder of one project';
+    let files = 0, bytes = 0; const todo = [root];
+    while (todo.length) {
+      const dir = todo.pop()!; let list; try { list = readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+      for (const e of list) {
+        if (e.name === '.git') return 'There are git projects inside this folder';
+        if (e.isDirectory()) { if (!JUNK.includes(e.name)) todo.push(join(dir, e.name)); continue; }
+        try { bytes += statSync(join(dir, e.name)).size; } catch { /* a broken link */ }
+        if (++files > 20_000 || bytes > 500_000_000) return 'This folder is very big';
+      }
+    }
+    return '';
+  }
+  private env(cwd: string): Record<string, string> { return this.store && cwd === this.root ? { GIT_DIR: this.store, GIT_WORK_TREE: this.root } : {}; }
 
   async try(args: string[], cwd = this.root, yourHooks = false, env?: Record<string, string>): Promise<{ ok: boolean; out: string; err: string }> {
     const plain = args[0] === 'diff' ? ['diff', '--no-ext-diff', '--no-textconv', ...args.slice(1)] : args;
-    const r = await run('git', ['-c', 'core.longpaths=true', '-c', 'core.quotepath=off', '-c', 'core.fsmonitor=false', ...(yourHooks ? [] : NO_HOOKS), ...plain], { cwd, ms: 180_000, ...(env ? { env } : {}) });
+    const r = await run('git', ['-c', 'core.longpaths=true', '-c', 'core.quotepath=off', '-c', 'core.fsmonitor=false', ...(yourHooks ? [] : NO_HOOKS), ...plain], { cwd, ms: 180_000, env: { ...this.env(cwd), ...env } });
     return { ok: r.code === 0, out: r.out, err: r.err.trim() };
   }
   async must(args: string[], cwd = this.root, env?: Record<string, string>): Promise<string> {
@@ -117,11 +142,17 @@ export class Git {
     }
     // A key file you never committed yourself must not end up in git because trio commits everything else.
     const secret = await this.gather(cwd, 'A', (f) => secretFile(f) && !forTests(f));
-    if (secret.length) this.onLeftOut(secret);
+    const fresh = secret.filter((f) => !this.aside.files.includes(f)); if (fresh.length) this.onLeftOut(fresh);
     if ((await this.try(['diff', '--cached', '--quiet'], cwd)).ok) return false;
     const id = (await this.try(['config', 'user.email'], cwd)).ok ? [] : ['-c', 'user.name=trio', '-c', 'user.email=trio@localhost'];
     await this.must([...id, '-c', 'commit.gpgsign=false', 'commit', '--no-verify', '-q', '-m', message], cwd);
     return true;
+  }
+
+  /** Files a copy has and git was not given: new keys and .env files. */
+  async notInGit(dir: string): Promise<string[]> {
+    const [open, env] = await Promise.all([this.try(['ls-files', '-o', '--exclude-standard', '-z'], dir), this.try(['ls-files', '-o', '-z', '--', ':(glob)**/.env', ':(glob)**/.env.*', ':(exclude,glob)**/node_modules/**'], dir)]);
+    return [...new Set(`${open.out}\0${env.out}`.split('\0').filter(Boolean))].filter(secretFile);
   }
 
   private static copies = new Map<string, Promise<unknown>>();
@@ -159,14 +190,17 @@ export class Git {
     if (away) await this.must(['symbolic-ref', 'HEAD', `refs/heads/${branch}`], dir);
     const files = (await this.restore(dir)) || away;
     if (!(await this.try(['log', '--oneline', '-1', `${commit}..HEAD`], dir)).out.trim()) return files;
-    await this.must(['reset', '--hard', '-q', commit], dir); return true;
+    await this.must(['reset', '--hard', '-q', commit], dir); this.bringAside(dir); return true;
   }
   async restore(dir: string): Promise<boolean> {
-    if (!(await this.dirty(dir)).length) return false;
-    await this.must(['reset', '--hard', '-q'], dir);
-    await this.must(['clean', '-fdq'], dir);
-    return true;
+    const { files } = this.aside, open = files.length ? (await this.must(['status', '--porcelain', '-uall', '--', '.', ...files.map((f) => `:(exclude,top,literal)${f}`)], dir)).trim().length : (await this.dirty(dir)).length;
+    if (open) { await this.must(['reset', '--hard', '-q'], dir); await this.must(['clean', '-fdq'], dir); }
+    this.bringAside(dir);
+    return open > 0;
   }
+  /** New key and .env files of the team, and where they are kept. No commit has them, so a copy gets them from there. */
+  aside: { from: string; files: string[] } = { from: '', files: [] };
+  bringAside(dir: string): void { for (const f of this.aside.files) { mkdirSync(dirname(join(dir, f)), { recursive: true }); cpSync(join(this.aside.from, f), join(dir, f)); } }
   copyInto(dir: string, files: string[]): void {
     for (const f of files) if (existsSync(join(this.root, f))) cpSync(join(this.root, f), join(dir, f), { recursive: true });
   }
@@ -195,7 +229,7 @@ export class Git {
   async single(tree: string, parent: string, message: string): Promise<string> { return this.commitTree(tree, parent, message, (await this.try(['config', '--bool', 'commit.gpgsign'])).out.trim() === 'true'); }
   private async commitTree(tree: string, parent: string | null, message: string, sign = false): Promise<string> {
     const id = (await this.try(['config', 'user.email'])).ok ? [] : ['-c', 'user.name=trio', '-c', 'user.email=trio@localhost'];
-    const r = await run('git', [...id, 'commit-tree', tree, ...(parent ? ['-p', parent] : []), ...(sign ? ['-S'] : []), '-F', '-'], { cwd: this.root, input: `${message}\n`, ms: 180_000 }), commit = r.out.trim();
+    const r = await run('git', [...id, 'commit-tree', tree, ...(parent ? ['-p', parent] : []), ...(sign ? ['-S'] : []), '-F', '-'], { cwd: this.root, input: `${message}\n`, ms: 180_000, env: this.env(this.root) }), commit = r.out.trim();
     if (r.code !== 0 || !/^[0-9a-f]{40,64}$/.test(commit)) throw new Error(`git could not make the commit: ${r.err.trim() || r.out.trim()}`);
     return commit;
   }
@@ -244,6 +278,50 @@ export class Git {
     const ssh: Record<string, string> = process.env.GIT_SSH_COMMAND || process.env.GIT_SSH || (await this.try(['config', '--get', 'core.sshCommand'])).ok ? {} : { GIT_SSH_COMMAND: 'ssh -o BatchMode=yes' };
     const r = await run('git', ['-c', 'core.longpaths=true', '-c', 'core.fsmonitor=false', 'push', '--no-force', '--no-follow-tags', '--recurse-submodules=check', ...(refs.length > 1 ? ['--atomic'] : []), server, ...refs], { cwd: this.root, ms: 600_000, env: { GIT_TERMINAL_PROMPT: '0', ...ssh } });
     return { ok: r.code === 0, err: r.err.trim() || r.out.trim() || `git ended with code ${r.code}` };
+  }
+  /**
+   * Puts what changed between two commits into your files, and nothing else: no commit, no branch, and what you staged stays.
+   * What you changed in other places of the same files stays too. It is all or nothing: "clash" names the files that could not take
+   * it, and then no file was touched. "skip" leaves files out.
+   */
+  async put(from: string, to: string, skip: string[] = []): Promise<{ files: string[]; clash: string[]; err: string }> {
+    const patch = join(HOME, 'tmp', `work-${process.pid}-${Date.now()}.patch`), left = new Set(skip); mkdirSync(dirname(patch), { recursive: true });
+    const all = (await this.must(['diff', '--name-only', '--no-renames', '-z', from, to])).split('\0').filter(Boolean);
+    try {
+      // A file that is the same already needs nothing, also when you copied it over yourself.
+      for (const again of [true, false]) {
+        const files = all.filter((f) => !left.has(f)); if (!files.length) return { files: [], clash: [], err: '' };
+        // Through a file, never as text of ours: a source file can be in any encoding.
+        await this.must(['diff', '--no-color', '--binary', '--full-index', '--no-renames', '-U3', '--src-prefix=a/', '--dst-prefix=b/', `--output=${patch}`, from, to, '--', '.', ...[...left].map((f) => `:(exclude,top,literal)${f}`)]);
+        const r = await this.sameEndings(files, () => this.try(['apply', '--whitespace=nowarn', patch], this.root, false, { LC_ALL: 'C' })); if (r.ok) return { files, clash: [], err: '' };
+        const clash = files.filter((f) => r.err.split('\n').some((l) => l.startsWith(`error: ${f}: `) || l.startsWith(`error: patch failed: ${f}:`))), same = again ? await this.already(to, clash) : [];
+        if (!same.length) return { files: [], clash, err: r.err || 'git could not change the files' };
+        for (const f of same) left.add(f);
+      }
+      return { files: [], clash: [], err: 'git could not change the files' };
+    } finally { rmSync(patch, { force: true }); }
+  }
+  /** On Windows git can write a whole file with other line endings because one line changed. Your files keep the ones they have, and a new file gets what the files around it use. */
+  private async sameEndings<T>(files: string[], job: () => Promise<T>): Promise<T> {
+    if ((await this.try(['config', 'core.autocrlf'])).out.trim() !== 'true') return job();
+    const read = (f: string): Buffer | null => { try { const b = readFileSync(join(this.root, f)); return b.includes(0) ? null : b; } catch { return null; } }, kind = (f: string): string => { const b = read(f); return !b ? '' : b.includes('\r\n') ? 'crlf' : b.includes(10) ? 'lf' : ''; };
+    const had = new Map(files.map((f) => [f, existsSync(join(this.root, f)) ? kind(f) || 'none' : ''])), top = readdirSync(this.root, { withFileTypes: true }).filter((e) => e.isFile()).slice(0, 30).map((e) => kind(e.name)), seen = [...had.values(), ...top];
+    const lf = (f: string): boolean => had.get(f) === 'lf' || (!had.get(f) && seen.includes('lf') && !seen.includes('crlf')), r = await job();
+    for (const f of files) if (lf(f)) { const b = read(f); if (b?.includes('\r\n')) writeFileSync(join(this.root, f), Buffer.from(b.toString('latin1').replace(/\r\n/g, '\n'), 'latin1')); }
+    return r;
+  }
+  /** Which of these files are on disk exactly as in that commit? */
+  private async already(commit: string, files: string[]): Promise<string[]> {
+    const same = await Promise.all(files.map(async (f) => { const want = await this.hash(`${commit}:${f}`); if (!existsSync(join(this.root, f))) return !want; return Boolean(want) && (await this.try(['hash-object', `--path=${f}`, '--', join(this.root, f)])).out.trim() === want; }));
+    return files.filter((_, i) => same[i]);
+  }
+  /** Writes these files as they are in that commit, over whatever is there. Not one of them is staged. */
+  async overwrite(commit: string, files: string[]): Promise<void> {
+    const list = join(HOME, 'tmp', `list-${process.pid}-${Date.now()}`), env = { GIT_INDEX_FILE: list }; mkdirSync(dirname(list), { recursive: true });
+    try {
+      await this.must(['read-tree', commit], this.root, env);
+      await this.sameEndings(files, async () => { for (const f of files) if (await this.hash(`${commit}:${f}`)) await this.must(['checkout-index', '-f', '--', f], this.root, env); else rmSync(join(this.root, f), { force: true }); });
+    } finally { for (const f of [list, `${list}.lock`]) rmSync(f, { force: true }); }
   }
   /** Files that are new or changed between two commits. */
   async changed(from: string, to: string): Promise<string[]> { return (await this.must(['diff', '--name-only', '--no-renames', '--diff-filter=d', '-z', from, to])).split('\0').filter(Boolean); }

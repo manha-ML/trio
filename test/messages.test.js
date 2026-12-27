@@ -29,7 +29,7 @@ test('a message during a review or the final check is built in, and the result i
   await inside.shut; await submit(c, 'also add tax'); g.open(); await run;
   const fix = t.log.find((x) => x.label === 'joint fix'); assert.match(fix.prompt, /The user wants:\n"""\nalso add tax\n"""/); assert.ok(t.log.some((x) => x.label === 'final review'), 'nobody had seen that change'); assert.match(t.text(), /has your message: "also add tax"/);
   const g2 = gate(), late = gate(); let reports = 0;
-  const u = await make({ report: async () => { if (!reports++) { late.open(); await g2.shut; } }, 'joint fix': (v, o) => { writeFileSync(join(o.cwd, 'src', 'tax.js'), '//\n'); return done(); } }, {}, { mode: 'auto' }), d = ctx(u), again = solo(u);
+  const u = await make({ report: async () => { if (!reports++) { late.open(); await g2.shut; } }, 'joint fix': (v, o) => { writeFileSync(join(o.cwd, 'src', 'tax.js'), '//\n'); return done(); } }, {}, { mode: 'auto' }), d = ctx(u), again = solo(u, 'Build the types and commit it');
   await late.shut; await submit(d, 'also add tax'); g2.open(); await again;
   assert.match(u.text(), /Your message came during the final check, so it is built in now\./); assert.equal(u.log.filter((x) => x.label === 'joint fix').length, 1, 'once'); assert.equal(reports, 2); assert.match(u.repo.g('show', '--stat', '--format=', 'HEAD'), /src\/tax\.js/, 'and it is in the commit');
 });
@@ -64,7 +64,7 @@ test('everyone who builds at that moment gets it, and what is done already is ch
 test('in auto mode a reviewer may run things in its copy, and nothing it leaves there gets into the work', async () => {
   const messy = async (v, o) => { writeFileSync(join(o.cwd, 'src', 'types.js'), '// mine now\n'); writeFileSync(join(o.cwd, 'left.txt'), 'x'); const { execFileSync } = await import('node:child_process'); for (const a of [['add', '-A'], ['-c', 'user.name=a', '-c', 'user.email=a@b', 'commit', '-qm', 'sneaky']]) execFileSync('git', a, { cwd: o.cwd }); writeFileSync(join(o.cwd, 'more.txt'), 'x'); };
   for (const [mode, access] of [['auto', 'write'], ['edits', 'read']]) {
-    const t = await make({ 'reviews T1': messy }, {}, { mode }); await solo(t); const r = t.log.find((x) => x.label === 'reviews T1'); assert.equal(r.access, access, mode); assert.match(r.prompt, access === 'write' ? /You may run commands here/ : /in this step only look/);
+    const t = await make({ 'reviews T1': messy }, {}, { mode }); await solo(t, 'Build the types and commit it'); const r = t.log.find((x) => x.label === 'reviews T1'); assert.equal(r.access, access, mode); assert.match(r.prompt, access === 'write' ? /You may run commands here/ : /in this step only look/);
     assert.deepEqual(t.repo.g('show', '--name-only', '--format=', 'HEAD').trim().split('\n'), ['src/types.js'], mode); assert.match(t.repo.g('show', 'HEAD:src/types.js'), /T1 by/); assert.equal(/changed files while reviewing/.test(t.text()), mode === 'edits');
   }
 });

@@ -21,7 +21,7 @@ cd path/to/your-project
 trio
 ```
 
-trio works in any git repo. To update trio and the three AI programs, type `/update` in trio or run `trio update`. To remove trio, run `npm uninstall -g trio-cli`.
+trio works in any project folder, with or without git in it. To update trio and the three AI programs, type `/update` in trio or run `trio update`. To remove trio, run `npm uninstall -g trio-cli`.
 
 The first `trio login` (or the first start of `trio`) gets the three official programs by itself: Claude Code and Codex with npm, Antigravity CLI with Google's own installer. Programs you already have stay as they are. Together they need about 1.2 GB, once. Then trio asks which account to log in to first:
 
@@ -70,8 +70,9 @@ Type what you want. The manager answers, gives it to one AI, or calls the whole 
 | `/model gemini` | model and effort an AI uses when it builds or reviews; it stays set until you change it. Every menu starts on what is in use, marks what trio recommends, and Esc closes it without changing anything |
 | `/history` | saved chats: list, `/history 2` to reopen, `/history upi` to search |
 | `/login` | log in to an account you skipped, or `/login gpt` to change one |
-| `/finish` | commit and push finished work, also from an earlier run (`/finish 1226-ab12` picks one) |
-| `/undo` | take the team's last work back out of your branch |
+| `/diff` | what the team changed |
+| `/finish` | what to do with finished work that still waits, also from an earlier run (`/finish 1226-ab12` picks one) |
+| `/undo` | take the team's last work back out. Your own changes stay |
 | `/logout` | sign out of one account or all of them: `/logout gpt`, `/logout all` (also `trio logout`). It uses each company's own logout, so that program is signed out on this computer too |
 | `/update` | newest Claude, GPT and Gemini programs with their new models, and newest trio (also `trio update`). `/update gpt` does one |
 | `/usage` | for each account: how much of its plan is used and left, when it resets, and how many tokens it wrote in trio today and in the last 7 days (also `trio usage`) |
@@ -117,7 +118,7 @@ Every chat is saved on your computer, per project. Nothing is saved inside the p
 
 Risky means deleting, pushing, publishing, deploying, changing GitHub or a database, touching secrets, sending data out, working outside the project folder, or changing your machine. Commands that only look at your project, such as `git status`, never ask. Reading a secret file such as `.env`, or your own files outside the project, asks first.
 
-**Auto** runs everything on its own: edits, commands, installs, tests, pushing, pull requests, deploys, work in other folders. It also starts a plan nobody objects to, and commits or pushes when you asked for that (`/undo` takes it back). It stops and asks only before:
+**Auto** runs everything on its own: edits, commands, installs, tests, deploys, work in other folders. It also starts a plan nobody objects to. It commits, pushes or opens a pull request only when you asked for that (`/undo` takes it back). It stops and asks only before:
 
 - **data is deleted**: dropping, emptying or overwriting a database, deleting its file or its Docker volume, going back a migration, or anything on a database that is not clearly reading or adding
 - **a GitHub project loses something**: deleting or hiding a repo, a release or a branch, a force push, `.git`, uncommitted work
@@ -142,10 +143,11 @@ It also asks when the team is stuck, disagrees about the plan, or a result still
 
 What trio does for you:
 
+- **Nothing is committed or pushed unless you ask for it.** An AI that tries it on its own is told no, in every mode, and goes on with its task. You are not bothered with it. "Commit it" does not allow a push, and it counts once.
 - Every AI has to ask trio, and trio uses the same rules for all three.
 - trio itself starts no program that lies in a downloaded project, and no git hooks when it looks around or builds. The one exception are git filters (Git LFS, git-crypt), see the zip file note below. Claude is started without the project's own settings, hooks and servers. Codex ignored them in our tests.
 - Keys and passwords are removed before anything is saved, and from a task before it goes to the team.
-- New key files, such as `.env.staging` or `server.pem`, are left out of commits, and you are told.
+- New key files, such as `.env.staging` or `server.pem`, are left out of commits, and you are told. When the team makes a new `.env` file, it comes into your folder with the work, and never replaces one you have.
 
 What it cannot do:
 
@@ -161,7 +163,7 @@ Found a security problem? Please use "Report a vulnerability" in the Security ta
 
 ## How a team run works
 
-The team starts from your files exactly as they are, also when nothing was ever committed. trio makes no commit for that: it keeps a private copy, and your branch, your files and what you staged stay untouched until you say yes at the end. In a folder without git trio suggests setting it up. If you say no, one AI does the work right there.
+The team starts from your files exactly as they are, also when nothing was ever committed. trio makes no commit for that: it works in copies outside your project, and your files stay as they are until the work is reviewed. A folder without git works the same way, and git is never put into it. Only a folder that holds several projects, or your whole home folder, is not copied: there one AI works right in it.
 
 1. **Ideas.** Each AI studies the project alone and proposes. Nobody sees the others.
 2. **Honest review.** Each scores the other two with names hidden, never its own.
@@ -172,22 +174,31 @@ The team starts from your files exactly as they are, also when nothing was ever 
 7. **Building.** Each task gets its own copy of the project. Your checks run, then a different AI reviews. In auto mode the reviewer may run things too, in that copy, which is put back afterwards. A task that only finds something out changes no file and is accepted on its report. You see the code while it is written: who changes which file, and the first 12 lines of each change. Above it stands how long the work and each AI took, and how many tokens they wrote, such as `(1h 6m 20s · ↓ 81.4k tokens)`. The numbers come from the vendors' own programs.
 8. **Final check.** Everything is joined, your checks run again, and two AIs other than the manager review the whole. Serious problems are fixed, or shown to you.
 
-**Then trio asks: commit and push?** You see the repo, the branch, the commit message, the files and the test result, and choose:
+**Then the work is in your folder.** The files are simply there, like after an AI you work with directly: not committed, not staged, and without a question. What you changed yourself in the meantime stays. If you and the team changed the same lines, you choose which version to keep. `/diff` shows the work and `/undo` takes it back out.
+
+### When you want a commit
+
+Committing is up to you. Do it yourself, or tell trio:
+
+- Later: type `commit it`, or `commit and push`. It is done at once with the files in your folder.
+- In the task: "add a cart, commit and push". After the review trio makes the commit itself. In auto mode it just does it. In the other modes, and when something looks wrong, you first see the repo, the branch, the commit message, the files and the test result, and choose:
 
 | Key | What happens |
 |---|---|
 | `p` | one clean commit with exactly the reviewed files, pushed to the branch |
 | `m` | the same, and main moves forward to it. Only when that is a plain fast-forward |
+| `f` | no commit, only the files in your folder |
 | `n` | nothing. The work is kept, and `/finish` asks again, also tomorrow |
 
 - The branch is the one your request names ("on a new branch `feat/cart`"), otherwise the one you are on. "On a new branch" without a name gets one from the commit message. A branch you rule out ("but not to main") is never used, by the last step or by the team, without asking you. When your words speak of another branch and it is not clear which, trio asks too.
 - Changes you had not committed at the start go in first, as a commit of their own, so they are never mixed with the team's. trio tells you at the start and at the end. Until it is pushed, `/undo` opens them again.
 - trio's own program does this last step, so what goes out is exactly what was reviewed.
-- Before that, the team may use git too. In auto mode it commits, makes branches and pushes by itself when your request needs it. It asks you only before unreviewed work goes to your main branch, unless you named that branch, or when you said not to push. In the other modes it asks each time.
+- When your request needs git before that, the team may use it too. In auto mode it then commits, makes branches and pushes by itself. It asks you only before unreviewed work goes to your main branch, unless you named that branch, or when you said not to push. In the other modes it asks each time.
 - Before any push by the team, trio looks through what would leave this computer. When a key, `.env`, token or `google-services.json` file is in it, trio asks you and names the file, also in auto mode. Only yolo mode skips this.
 - The last step never forces a push. When a key, `.env`, token or `google-services.json` file is in the work, it warns you, recommends no, and does it only after your yes to exactly that, also in auto mode.
 - When something does not fit, trio says so and offers a way: a new branch, a merge, another review. It suggests; you decide.
-- In auto mode your own words are the yes: "add a cart, commit and push" ends with the push. If you said nothing about it, this is the one question left. When the work is waiting, just type `commit and push`. "Commit it" or "merge to main" without a word about pushing stays on your computer.
+- "Commit it" or "merge to main" without a word about pushing stays on your computer.
+- In a folder without git there is nothing to commit to. If you want it, type `set up git here and commit it`.
 - If a task was still open, its half-written code is kept, and trio says where.
 
 A run uses about 13 turns for planning, 2 or more per task, and 2 for the final review. `/council light` saves 4. For small things use `/solo` or `@name`. Git work on your own files, such as "commit this and push it" or "put it on a new branch", is done at once, without a plan or a review.

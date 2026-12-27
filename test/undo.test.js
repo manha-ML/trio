@@ -9,7 +9,7 @@ import { DEFAULTS, Team, V, brain, make } from './helpers/shop.js';
 async function merged(answer = 'y') {
   const t = await make({}, { 'to this branch': 'p' });
   const start = t.repo.g('rev-parse', 'HEAD').trim();
-  await t.team.start(() => t.team.team('Build a shop'));
+  await t.team.start(() => t.team.team('Build a shop and commit it'));
   assert.equal(t.team.run.status, 'merged', t.text());
   const events = [], host = new ScriptHost({ 'Undo "Shop"?': answer });
   const again = new Team(structuredClone(DEFAULTS), t.repo.dir, host, 'auto', () => Object.fromEntries(V.map((v) => [v, new FakeAgent(v, brain(), [])])));

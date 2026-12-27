@@ -23,7 +23,7 @@ test('auto mode still asks when someone disagrees with the plan, or something se
   await open.team.start(() => open.team.team('Build a shop and commit and push')); assert.ok(open.host.asked.some((q) => q.includes('to this branch')), open.text()); assert.ok(!existsSync(join(open.repo.dir, 'src', 'cart.js')));
 });
 test('the careful modes and "trio run" still ask before building and merging', async () => {
-  for (const [mode, own] of [['edits', true], ['auto', false]]) { const t = await make({}, { 'to this branch': 'n' }, { mode, cfg }); t.team.onItsOwn = own; await t.team.start(() => t.team.team('Build a shop')); for (const q of ['Build this?', 'to this branch']) assert.ok(t.host.asked.some((x) => x.includes(q)), `${mode}: ${q}`); }
+  for (const [mode, own] of [['edits', true], ['auto', false]]) { const t = await make({}, { 'to this branch': 'n' }, { mode, cfg }); t.team.onItsOwn = own; await t.team.start(() => t.team.team('Build a shop and commit it')); for (const q of ['Build this?', 'to this branch']) assert.ok(t.host.asked.some((x) => x.includes(q)), `${mode}: ${q}`); }
 });
 
 test('/btw answers while the team works: read-only, on its own, and out of the shared chat', async () => {

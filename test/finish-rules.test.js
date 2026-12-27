@@ -20,27 +20,27 @@ test('without a word about pushing nothing leaves this computer, also when it go
 test('finished work stops waiting once it is where it belongs, and "commit and push" is then about your new changes', async () => {
   const asks = async (t, what) => { const n = t.cards.length, b = await t.again({ 'to this branch': 'n' }); await b.team.start(() => b.team.message('commit and push')); assert.ok(b.log.length > 0, `${what}: the manager gets it`); assert.equal(t.cards.length, n, `${what}: no old question comes back`); };
   await Promise.all([async () => {
-    const main = await shop('Build a shop', { 'to this branch': 'p' }); const m = await main.again({}); await m.team.start(() => m.team.reopen()); assert.match(m.said(), /No finished work is waiting/); await asks(main, 'pushed to main');
+    const main = await shop('Build a shop, commit and push it', { 'to this branch': 'p' }); const m = await main.again({}); await m.team.start(() => m.team.reopen()); assert.match(m.said(), /No finished work is waiting/); await asks(main, 'pushed to main');
   }, async () => {
-    const alone = await shop('Build a shop', { 'to this branch': 'p' }, 'edits', {}, false); const a = await alone.again({}); await a.team.start(() => a.team.reopen()); assert.match(a.said(), /No finished work is waiting/); await asks(alone, 'no server');
+    const alone = await shop('Build a shop, commit and push it', { 'to this branch': 'p' }, 'edits', {}, false); const a = await alone.again({}); await a.team.start(() => a.team.reopen()); assert.match(a.said(), /No finished work is waiting/); await asks(alone, 'no server');
   }, async () => {
     const side = await shop('Build a shop on a new branch feat/side', { 'to this branch': 'p' }); await asks(side, 'pushed to its own branch'); assert.equal(side.srv.at('main'), side.start);
   }].map((f) => f()));
 });
 test('finishing a run with an open task keeps the half-written code of that task, and says where it is', async () => {
-  const t = await shop('Build a shop', { 'to this branch': 'n' }), id = t.team.run.id, { file, run: r } = saved(id), copy = join(HOME, 'wt', id, 'T3');
+  const t = await shop('Build a shop, commit and push it', { 'to this branch': 'n' }), id = t.team.run.id, { file, run: r } = saved(id), copy = join(HOME, 'wt', id, 'T3');
   r.status = 'building'; r.tasks[2].status = 'working'; writeFileSync(file, JSON.stringify(r)); t.team.release?.(); t.repo.g('worktree', 'add', '-q', '-b', `trio/${id}/T3`, copy, `trio/${id}/main`); writeFileSync(join(copy, 'half.js'), 'half');
   const b = await t.again({ 'to this branch': 'p' }); await b.team.start(() => b.team.reopen(id)); assert.ok(t.srv.files('main').includes('src/cart.js'), b.said()); assert.equal(readFileSync(join(copy, 'half.js'), 'utf8'), 'half'); assert.match(b.said(), /kept: the unfinished code of T3 in /);
   assert.ok(!t.srv.files('main').includes('half.js')); assert.ok(!existsSync(join(HOME, 'wt', id, 'main')), 'what is finished is still cleaned up');
 });
 test('/merge warns about key files like the last question does, and does it when you say yes', async () => {
-  const t = await shop('Build a shop', { 'What now with': 'n' }, 'edits', { T2: (v, o) => { writeFileSync(join(o.cwd, 'google-services.json'), '{}'); return undefined; } });
+  const t = await shop('Build a shop, commit and push it', { 'What now with': 'n' }, 'edits', { T2: (v, o) => { writeFileSync(join(o.cwd, 'google-services.json'), '{}'); return undefined; } });
   const card = () => t.cards.filter((c) => /^Careful/.test(c.q)).at(-1);
   await t.team.merge(); assert.match(card().q, /google-services\.json/); assert.equal(card().best, 'n'); assert.equal(t.repo.g('rev-parse', 'HEAD').trim(), t.start, 'no means nothing happens');
   t.host.answers.Careful = 'y'; await t.team.merge(); assert.ok(existsSync(join(t.repo.dir, 'google-services.json')), t.text()); assert.equal(t.srv.at('main'), t.start, 'and nothing was pushed');
 });
 test('work never lands on your branch, even when a script switched the copy to it', async () => {
-  const t = await shop('Build a shop', { 'to this branch': 'n' }, 'edits', { T2: (v, o) => { execFileSync('git', ['checkout', '-q', '-b', 'develop'], { cwd: o.cwd }); return undefined; } });
+  const t = await shop('Build a shop, commit and push it', { 'to this branch': 'n' }, 'edits', { T2: (v, o) => { execFileSync('git', ['checkout', '-q', '-b', 'develop'], { cwd: o.cwd }); return undefined; } });
   assert.equal(t.repo.g('ls-tree', '-r', '--name-only', 'develop').includes('src/cart.js'), false); assert.match(t.last().body, /src\/cart\.js/);
 });
 test('in auto mode an engineer can push before the review, and trio adds the reviewed rest on top without a question', async () => {
@@ -101,6 +101,6 @@ test('a task that only looks may switch its copy to one of your branches, and yo
   assert.equal(await git.takeBack(dir, 'trio/look-1/main', 'trio/look-1/T1'), true); assert.equal(rev('develop'), mine, 'your branch did not move'); assert.equal(rev('trio/look-1/T1'), base); assert.deepEqual([existsSync(join(dir, 'mine.txt')), existsSync(join(dir, 'note.txt')), existsSync(join(dir, 'a'))], [false, false, true]);
 });
 test('the team is told who commits at the end, and an AI you talk to directly is not', async () => {
-  const P = await import('../dist/engine/prompts.js'); assert.match(P.TEAM, /After the final review trio makes one clean commit/); assert.match(P.TEAM, /just run it/); assert.doesNotMatch(P.chat('push it', true, []), /After the final review trio/); assert.doesNotMatch(P.CHARTER, /After the final review trio/);
+  const P = await import('../dist/engine/prompts.js'); assert.match(P.TEAM, /After the final review trio puts the reviewed files into the user's folder\. When the user asked for a commit or a push, trio does that too/); assert.match(P.CHARTER, /Never run git add, git commit or git push unless they ask for it/); assert.match(P.TEAM, /just run it/); assert.doesNotMatch(P.chat('push it', true, []), /After the final review trio/); assert.doesNotMatch(P.CHARTER, /After the final review trio/);
   assert.match(P.closing({ goal: 'x', notes: [] }, '', '', ''), /say nothing about committing, pushing or the branch[\s\S]*"commit":"the commit message"/);
 });

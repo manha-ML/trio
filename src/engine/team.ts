@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, relative } from 'node:path';
 import type { z } from 'zod';
 import { AuthError, LimitError, StoppedError, short, type Agent, type TurnOpts, type TurnResult } from '../agents/base.js';
 import { ClaudeAgent } from '../agents/claude.js';
@@ -21,7 +21,7 @@ import { NAMES, PROGRAM, VENDORS, type Access, type AuthState, type Choice, type
 import { allocate, clash, ranked, shareReviews } from './allocate.js';
 import { clean } from '../core/change.js';
 import { forbidden, freshName, land, leaks, look, ORDER, type How, type Last } from './finish.js';
-import { against, branchIn, newBranch, onlyWish, wish } from './wish.js';
+import { against, allowsGit, branchIn, newBranch, onlyWish, toBranch, wish } from './wish.js';
 import { askJson } from './ask.js';
 import * as P from './prompts.js';
 import * as S from './schemas.js';
@@ -39,6 +39,7 @@ const holds = (prompt: string, text: string): boolean => prompt.includes(`- ${te
 interface TurnReq { label: string; prompt: string; cwd: string; access: Access; session?: string | undefined; show?: boolean; stop?: AbortSignal; /** may be interrupted for a message of yours */ cut?: boolean; onSession?: (id: string) => void }
 interface Check { cmd: string; ok: boolean; tail: string }
 const ASKED = 'You asked for a change.';
+const names = (f: string[]): string => `${f.slice(0, 5).join(', ')}${f.length > 5 ? ` and ${f.length - 5} more` : ''}`;
 const pause = (ms: number): Promise<void> => new Promise((r) => { setTimeout(r, ms); });
 /** Which AI an error came from, so a message on screen can always name it. */
 const whose = new WeakMap<Error, Vendor>();
@@ -79,6 +80,13 @@ export class Team extends EventEmitter {
     super();
     this.gate = new Gate(mode, host, (r, v, how) => { if (how === 'user' || !v.allow || r.kind !== 'read') this.log({ t: 'gate', who: r.vendor, label: r.label, kind: r.kind, what: r.title, allow: v.allow, how, mode: this.gate.mode }); }, { rules: loadAllowed(root), save: (key, on) => saveAllowed(root, key, on), root });
     this.gate.limit = (part) => against(part, this.run ? [this.run.goal.split(ORDER)[0]!, ...this.run.notes] : [], this.mainName);
+    this.gate.asked = (r, push, part = '') => {
+      const run = this.run; if (r.label !== 'chat') { const words = run ? [run.goal.split(ORDER)[0]!, ...run.notes] : []; return allowsGit(words, push) || (!push && Boolean(run && wish(words).commit !== false && toBranch(words, run.startBranch))); }
+      const what = push ? 'push' : 'commit', ok = this.may[r.vendor]?.[what] ?? false;
+      // "git add" alone does not use up your request.
+      if (ok && (push || /\bcommit(?=\s|$)/i.test(part))) this.did.add(`${r.vendor} ${what}`);
+      return ok;
+    };
     this.gate.leaks = (cwd, command) => leaks(this.git ?? new Git(root), cwd, command);
     this.agents = agents ? agents(this.gate) : makeAgents(cfg, this.gate);
     this.project = loadProject(root);
@@ -87,7 +95,23 @@ export class Team extends EventEmitter {
   // ---------- small helpers ----------
   get host(): Host { return this.gate.host; }
   get busy(): boolean { return this.abort !== null; }
-  private send(e: TrioEvent): void { this.emit('event', e); if (e.t !== 'tick' && e.t !== 'tool' && e.t !== 'code') this.log(e); }
+  /** What each AI may do with git in your own folder, because you asked for it. */
+  private may: Partial<Record<Vendor, { commit: boolean; push: boolean }>> = {};
+  /** And what it did with that. You asked for one commit, so it does not count for what you ask next. */
+  private did = new Set<string>();
+  /** The last thing each AI said, because a plain "yes" from you answers its question. */
+  private lastSaid: Partial<Record<Vendor, string>> = {};
+  /** Your words as an answer to what that AI said last: a plain "yes" to "Shall I commit this?" means "commit it". */
+  private hearWords(v: Vendor, text: string): { said: string; answer: boolean } {
+    const asked = (this.lastSaid[v] ?? '').trim().split(/(?<=[.!?])\s+|\n+/).slice(-3).filter((x) => /\?\W*$/.test(x)).at(-1) ?? '', yes = /^\W*(?:(?:yes|yep|yeah|yup|y|sure|ok|okay|please|do|go|ahead|it|that|both|thanks?|you|of\s+course|absolutely|definitely)\W*)+$/i.test(text), commit = /\bcommit\b/i.test(asked), push = /\bpush\b/i.test(asked) && !(commit && /\bor\b/i.test(asked));
+    return { said: yes && (push || commit) ? (push ? 'commit and push it' : 'commit it') : text, answer: Boolean(asked) };
+  }
+  /** A request counts for this message. It counts for the next one too when the AI had to ask something first and did not do it yet. */
+  private grant(v: Vendor, { said, answer }: { said: string; answer: boolean }): void {
+    const w = wish([said]), old = this.may[v], still = (what: 'commit' | 'push'): boolean => answer && w[what] !== false && Boolean(old?.[what]) && !this.did.has(`${v} ${what}`);
+    this.may[v] = { commit: allowsGit([said]) || still('commit'), push: allowsGit([said], true) || still('push') }; for (const what of ['commit', 'push']) this.did.delete(`${v} ${what}`);
+  }
+  private send(e: TrioEvent): void { if (e.t === 'msg' && e.who !== 'trio') this.lastSaid[e.who as Vendor] = e.text; this.emit('event', e); if (e.t !== 'tick' && e.t !== 'tool' && e.t !== 'code') this.log(e); }
   phase(title: string, detail?: string): void { this.send({ t: 'phase', title, ...(detail ? { detail } : {}) }); }
   say(text: string): void { this.send({ t: 'msg', who: 'trio', text }); }
   note(level: 'info' | 'ok' | 'warn' | 'error', text: string): void { this.send({ t: 'notice', level, text }); }
@@ -369,14 +393,18 @@ export class Team extends EventEmitter {
 
   /** Plain message: the manager answers, or decides it needs one engineer or the whole team. */
   async message(text: string): Promise<void> {
+    // Now, because the manager may say something else before the work starts.
+    const words = this.hearWords(this.manager().vendor, text);
     // "commit and push it" about finished work is a job for trio itself.
     const to = branchIn(text), w = wish([text]), ends = (r: Run): boolean => r.status === 'ready' || (r.status === 'merged' && Boolean(r.done?.server) && !r.done!.pushed && w.push === true);
     if (onlyWish(to ? text.replace(to, '') : text)) {
-      this.git ??= await this.findGit(); const late = this.git && w.main ? await this.late() : [], due = (r: Run): boolean => ends(r) || late.some((x) => x.id === r.id), old = this.run && due(this.run) ? [] : this.savedRuns().filter(due);
-      if (this.git && this.run && due(this.run)) { const run = this.run = this.take(this.run); const name = to ?? (newBranch(text) ? await freshName(this.git, run) : null); if (name && !run.done) { run.branch = name; this.save(); } await this.offer(run, text); return; }
+      this.git ??= await this.findGit(); const late = this.git && w.main ? await this.late() : [], due = (r: Run): boolean => ends(r) || late.some((x) => x.id === r.id), when = (r: Run): string => r.done?.at ?? r.createdAt, mine = this.run && due(this.run) && when(this.run) > this.worked ? this.run : null, all = mine ? [] : this.savedRuns().filter(due);
+      // "Commit it" is about what you did last. Older work that waits does not get in front of what is in your folder by now.
+      const last = [this.worked, ...this.savedRuns().map((r) => r.placed?.at ?? '')].sort().at(-1)!, old = all.filter((r) => when(r) > last); if (all.length && !old.length) this.note('info', `This is about the files in your folder. Older work of the team still waits: /finish shows it.`);
+      if (this.git && mine) { const run = this.run = this.take(mine); const name = to ?? (newBranch(text) ? await freshName(this.git, run) : null); if (name && !run.done) { run.branch = name; this.save(); } await this.offer(run, text); return; }
       if (this.git && old.length) { await this.reopen(old.length === 1 ? old[0]!.id : ''); return; }
       // No work of the team is waiting, so it is about your own files. That needs no plan and no review.
-      await this.chat(this.manager().vendor, text, true); return;
+      await this.chat(this.manager().vendor, text, true, words); return;
     }
     const m = this.manager(), waiting = this.run?.status === 'ready' ? this.run : null;
     const r = await this.remembering(m.vendor, text, async (session, missed) => {
@@ -393,16 +421,19 @@ export class Team extends EventEmitter {
       if (r.new_branch && !run.done) { run.branch = await freshName(this.git, run); this.save(); }
       await this.offer(run, text, true); return;
     }
-    if (r.route === 'direct') { await this.chat(m.vendor, text, true); return; }
+    if (r.route === 'direct') { await this.chat(m.vendor, text, true, words); return; }
     this.note('info', `${r.route === 'team' ? 'Whole team' : 'One engineer, one reviewer'}: ${r.why || 'manager decision'}`);
     // The user's own words always travel with the brief, so nothing is lost in the manager's retelling.
     const goal = `${text}${ORDER}${r.brief}`;
     if (r.route === 'team') await this.team(goal); else await this.solo(goal, r.kind);
   }
   /** "now": something to do at once in your own folder, with commands, not only to talk about. */
-  async chat(v: Vendor, text: string, now = false): Promise<void> {
+  /** When an AI last worked right in your folder. */
+  private worked = '';
+  async chat(v: Vendor, text: string, now = false, words = this.hearWords(v, text)): Promise<void> {
     if (!this.available().includes(v)) throw new Error(`${NAMES[v]} is not ready. See /status.`);
     if (now && this.gate.mode === 'plan') { this.note('info', 'Plan mode only reads. Switch mode with Shift+Tab, then ask again.'); return; }
+    this.grant(v, words); if (this.gate.mode !== 'plan') this.worked = new Date().toISOString();
     await this.remembering(v, text, async (session, missed) => {
       const r = await this.turn(this.worker(v), { label: 'chat', prompt: missed + (now ? P.direct(text, this.ruleFiles()) : P.chat(text, !session, this.ruleFiles())), cwd: this.root, access: this.gate.mode === 'plan' ? 'read' : 'write', session, show: true });
       return { session: r.session, out: null };
@@ -451,7 +482,7 @@ export class Team extends EventEmitter {
   private async newRun(asked: string, solo: boolean): Promise<Run | null> {
     const goal = this.withoutKeys(asked), git = await this.prepareGit(); if (!git) return null;
     const d = new Date(), id = `${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}-${randomBytes(2).toString('hex')}`;
-    this.run = { id, goal, ...await this.startingPoint(git, id), startBranch: await git.branch(), status: 'planning', solo, createdAt: d.toISOString(), proposals: {}, critiques: {}, plan: null, signoffs: {}, tasks: [], notes: [], turns: 0, brokenBefore: [] };
+    this.run = { id, goal, ...await this.startingPoint(git, id, goal), startBranch: await git.branch(), status: 'planning', solo, createdAt: d.toISOString(), proposals: {}, critiques: {}, plan: null, signoffs: {}, tasks: [], notes: [], turns: 0, brokenBefore: [] };
     this.take(this.run); this.save();
     return this.run;
   }
@@ -503,29 +534,29 @@ export class Team extends EventEmitter {
     } finally { this.talking = false; }
   }
   private git: Git | null = null;
-  private listen(g: Git): Git { g.onLeftOut = (f) => this.note('warn', `Left out of the commit, because it may hold secrets: ${f.join(', ')}`); return g; }
-  private async findGit(): Promise<Git | null> { const g = await Git.find(this.root); if (g) await this.learnMain(g); return g && this.listen(g); }
+  private listen(g: Git): Git { g.onLeftOut = (f) => this.note('warn', `Kept out of git, because it may hold secrets: ${f.join(', ')}`); return g; }
+  private async findGit(): Promise<Git | null> { const own = join(this.store, 'git'), g = await Git.find(this.root) ?? (existsSync(join(own, 'HEAD')) ? new Git(this.root, own) : null); if (g) await this.learnMain(g); return g && this.listen(g); }
   private async learnMain(g: Git): Promise<void> { this.mainName = (await g.mainBranch((await g.server(await g.branch()))?.name ?? null)) ?? 'main'; }
-  /** Null when you do not want git here. */
+  /** A folder without git is fine: trio keeps its own store for it, outside the folder. Null when the folder is no single project. */
   private async prepareGit(): Promise<Git | null> {
     let g = await Git.find(this.root);
     if (!g) {
-      const a = await this.pick('This folder is not a git project. With git the team works in separate copies, and /undo can take its work back. Set it up?', [{ key: 'y', label: 'Yes, set it up. Nothing gets committed', best: true }, { key: 'n', label: 'No, one AI works right here, without copies, review and /undo' }]);
-      if (a !== 'y') return null;
-      g = await Git.init(this.root);
+      const no = Git.notOne(this.root); if (no) { this.note('info', `${no}, so there is no review and no /undo here. Start trio in the folder of one project for that.`); return null; }
+      g = await Git.apart(this.root, join(this.store, 'git'));
     }
     this.git = this.listen(g); await this.learnMain(g);
     return g;
   }
   /** The team starts from your files exactly as they are now. Nothing gets committed for that: trio keeps a private copy, and your branch stays as it is until the end. */
-  private async startingPoint(git: Git, id: string): Promise<Pick<Run, 'base' | 'own'>> {
+  private async startingPoint(git: Git, id: string, goal: string): Promise<Pick<Run, 'base' | 'own'>> {
     const last = await git.head();
     try {
       const { base, from, files, left } = await git.snapshot(id, forbidden);
       if (left.length) this.note('warn', `Not given to the team, because it may hold secrets: ${left.slice(0, 8).join(', ')}${left.length > 8 ? ` and ${left.length - 8} more` : ''}`);
       if (base === from) return { base };
       const n = files.length, some = `${files.slice(0, 5).join(', ')}${n > 5 ? ` and ${n - 5} more` : ''}`;
-      if (n) this.note('info', `The team starts from your files as they are now${from ? `, with ${n} that you changed and did not commit yet: ${some}` : ''}. Nothing is committed now. When the work is committed at the end, ${from ? (n === 1 ? 'it goes' : 'they go') : 'your files go'} in first, as a commit of ${from && n === 1 ? 'its' : 'their'} own.`);
+      // Only when you asked for a commit. Otherwise nobody has to hear about one.
+      if (n && !git.store && this.wantsGit(goal)) this.note('info', `The team starts from your files as they are now${from ? `, with ${n} that you changed and did not commit yet: ${some}` : ''}. Nothing is committed now. When the work is committed at the end, ${from ? (n === 1 ? 'it goes' : 'they go') : 'your files go'} in first, as a commit of ${from && n === 1 ? 'its' : 'their'} own.`);
       return { base, own: { from, files: n } };
     } catch (e) {
       if (!last) throw e;
@@ -720,7 +751,8 @@ export class Team extends EventEmitter {
     const body = `Prepare a copy: ${p.setup ?? '(nothing)'}\nProve it works: ${p.checks.join('  then  ') || '(no checks found, only AI review)'}`;
     // Auto mode runs such commands without a question anyway. The other modes still ask, so this is not saved as a yes.
     if (this.gate.mode === 'auto' && ![p.setup, ...p.checks].some((c) => c && stops(c, [this.root]))) { if (!this.told) this.note('info', `Every finished task is checked with: ${[p.setup, ...p.checks].filter(Boolean).join(', then ')}. /checks changes that.`); this.told = true; return; }
-    const a = this.gate.mode === 'yolo' ? 'y' : await this.pick('trio runs these commands itself on every finished task. Correct?', [{ key: 'y', label: 'Yes', best: ![p.setup, ...p.checks].some((c) => c && serious(c, this.root)) }, { key: 'e', label: 'Change them' }], body);
+    const a = this.gate.mode === 'yolo' ? 'y' : await this.pick('trio runs these commands itself on every finished task. Correct?', [{ key: 'y', label: 'Yes', best: ![p.setup, ...p.checks].some((c) => c && serious(c, this.root)) }, { key: 'e', label: 'Change them' }, { key: 'n', label: 'No, run nothing. AI review is the only check' }], body);
+    if (a === 'n') { p.setup = null; p.checks = []; this.note('info', 'Nothing is run. /checks sets commands whenever you want.'); }
     if (a === 'e') {
       const s = await this.host.text(`Command to prepare a fresh copy, or empty for none (now: ${p.setup ?? 'none'})`);
       const c = await this.host.text(`Check commands separated by ; or empty for none (now: ${p.checks.join('; ') || 'none'})`);
@@ -729,14 +761,14 @@ export class Team extends EventEmitter {
     p.confirmed = true; saveProject(this.root, p);
   }
   private async prepareCopy(dir: string): Promise<void> {
-    this.git!.copyInto(dir, this.project.copy);
+    this.git!.copyInto(dir, this.project.copy); this.git!.bringAside(dir);
     if (!this.project.setup) return;
     const r = await exec(this.project.setup, [], { cwd: dir, shell: true, ms: 15 * 60_000, ...(this.abort ? { signal: this.abort.signal } : {}) });
     this.check();
     if (r.code !== 0) { this.note('warn', `"${this.project.setup}" failed in a work copy: ${short((r.err || r.out).trim().split('\n').slice(-2).join(' '), 200)}`); if (!this.explained.has(this.project.setup)) { this.explained.add(this.project.setup); await this.explain((r.err || r.out).trim().slice(-3000), `trio ran "${this.project.setup}" to prepare a fresh copy of the project for the work. The work goes on without it`); } }
   }
   private async checks(dir: string): Promise<Check[]> {
-    const out: Check[] = [];
+    const out: Check[] = []; this.git!.bringAside(dir);
     for (const cmd of this.project.checks) {
       const r = await exec(cmd, [], { cwd: dir, shell: true, ms: 20 * 60_000, env: { CI: '1' }, ...(this.abort ? { signal: this.abort.signal } : {}) });
       this.check();
@@ -761,11 +793,11 @@ export class Team extends EventEmitter {
     if (run.status === 'planning') { await this.council(run); if (await this.approvePlan(run)) await this.build(run); }
     else if (run.status === 'planned') { if (run.solo ? this.gate.mode !== 'plan' : await this.approvePlan(run)) await this.build(run); else if (run.solo) this.note('info', 'Plan mode only reads. Switch mode with Shift+Tab first.'); }
     else if (run.status === 'building') await this.build(run);
-    else await this.offer(run);
+    else await this.deliver(run);
   }
 
   private async build(run: Run): Promise<void> {
-    this.job = run;
+    this.job = run; this.keepAside(run);
     await this.confirmProject();
     const git = this.git!, main = this.wt(run, 'main'), first = run.status !== 'building';
     run.status = 'building';
@@ -821,6 +853,8 @@ export class Team extends EventEmitter {
         s.summary = w.summary;
         if (t.read_only) { if (await git.takeBack(dir, mainRef, branch)) this.note('info', `${t.id} only had to find something out, so what it changed in its own copy was put back.`); }
         else await git.commitAll(dir, `${t.id}: ${t.title}\n\nTrio-Built-By: ${NAMES[s.owner]}`, branch);
+        // Now, because the copy is cleaned before a review.
+        await this.keepExtra(run, dir);
         const diff = await git.diff(dir, mainRef);
         s.report = !diff.trim();
         // No change can be the right result, but then somebody else has to say so, or an AI that did nothing would pass.
@@ -925,7 +959,7 @@ export class Team extends EventEmitter {
       // In auto mode a reviewer may also run things, by the same rules as the one who built it. Afterwards the copy is as it was.
       const free = this.gate.mode === 'auto' || this.gate.mode === 'yolo', at = (await this.git!.head(dir))!;
       try {
-        const r = (await this.json(this.worker(v), { label: `reviews ${t.id}`, prompt: `${diff.trim() ? P.review(run, t, w, diff, checks, before, this.ruleFiles()) : P.reviewReport(run, t, w, before, this.ruleFiles())}\n\n${free ? P.MAY_RUN : P.ONLY_LOOK}`, cwd: dir, access: free ? 'write' : 'read' }, S.Review, S.reviewProblems)).value;
+        const r = (await this.json(this.worker(v), { label: `reviews ${t.id}`, prompt: `${diff.trim() ? P.review(run, t, w, diff, checks, before, this.ruleFiles()) : P.reviewReport(run, t, w, before, this.ruleFiles())}${P.aside(this.git!.aside.files)}\n\n${free ? P.MAY_RUN : P.ONLY_LOOK}`, cwd: dir, access: free ? 'write' : 'read' }, S.Review, S.reviewProblems)).value;
         const changed = await this.git!.takeBack(dir, at, `trio/${run.id}/${t.id}`); if (changed && !free) this.note('warn', `${NAMES[v]} changed files while reviewing ${t.id}. The changes were removed.`);
         this.showReview(v, `reviews ${t.id}`, r);
         return r;
@@ -975,7 +1009,7 @@ export class Team extends EventEmitter {
   private async finish(run: Run, wish = ''): Promise<void> {
     const git = this.git!, main = this.wt(run, 'main');
     if (!run.tasks.some((t) => t.status === 'merged')) { this.note('error', 'No task was finished, so there is nothing to join.'); return; }
-    this.job = run; await Promise.all(this.hearing); if (!wish) wish = this.unheard(run).join('\n');
+    this.job = run; this.keepAside(run); await Promise.all(this.hearing); if (!wish) wish = this.unheard(run).join('\n');
     if (!wish && !(await git.diff(main, run.base)).trim()) { await this.finishReport(run); return; }
     this.phase(run.solo ? 'Final check' : '8. Final check', 'everything together');
     await this.prepareCopy(main);
@@ -986,7 +1020,7 @@ export class Team extends EventEmitter {
       this.note('warn', `${what} ${NAMES[v]} fixes it.`);
       run.jointFix = true; this.save();
       await this.json(this.worker(v), { label: 'joint fix', prompt: `${P.TEAM}\n\n${what === ASKED ? 'The work is finished and joined. The user looked at it and wants something changed. Do exactly that, and keep the rest as it is.' : 'Every task passed on its own, but there are problems now that all work is together. Find the real cause and fix it.'} Do not weaken tests.\n\nGoal:\n${run.goal}\n\n${problems}\n\n${P.fix('').trimStart()}`, cwd: main, access: 'write' }, S.Work);
-      await git.commitAll(main, 'Fix after joining all tasks', `trio/${run.id}/main`);
+      await git.commitAll(main, 'Fix after joining all tasks', `trio/${run.id}/main`); await this.keepExtra(run, main);
       cs = await this.checks(main);
     };
     if (wish) {
@@ -1025,7 +1059,66 @@ export class Team extends EventEmitter {
     const red = cs.filter((c) => !c.ok);
     if (red.length) this.note('warn', `Checks that fail: ${red.map((c) => c.cmd).join(', ')}`); else if (cs.length) this.note('ok', `All checks pass: ${cs.map((c) => c.cmd).join(', ')}`);
     run.failing = failing().map((c) => c.cmd); run.checked = cs.map(({ cmd, ok }) => ({ cmd, ok })); run.reviewed = (await git.head(main))!; run.status = 'ready'; this.save();
-    await this.offer(run);
+    await this.deliver(run);
+  }
+  /** Did you ask for a commit, a push or a branch of its own, in your own words? */
+  private wantsGit(goal: string, notes: string[] = [], here = ''): boolean {
+    const words = [goal.split(ORDER)[0]!, ...notes], w = wish(words); if (w.ask && words.some((t) => /\b(?:ask|check\s+with)\s+me\b/i.test(t))) return true;
+    if (w.commit === false && !w.push) return false;
+    return Boolean(w.commit || w.push || w.main || w.ask || toBranch(words, here)) || allowsGit(words);
+  }
+  /** The work is done and goes into your files. A commit or a push is yours to ask for, so without that nobody brings it up. */
+  private async deliver(run: Run): Promise<void> {
+    if (!this.git!.store && (this.atEnd || this.wantsGit(run.goal, run.notes, run.startBranch))) { await this.offer(run); return; }
+    await this.place(run);
+  }
+  /** Puts the reviewed work into your files, uncommitted. What you changed meanwhile stays. */
+  private async place(run: Run): Promise<void> {
+    const git = this.git!, to = run.placed?.commit ?? run.reviewed ?? await git.hash(`refs/heads/trio/${run.id}/main`), base = run.placed?.base ?? run.base; if (!to) throw new Error('The finished work of that run is not there any more.');
+    let r = await git.put(base, to), kept: string[] = [], took: string[] = [];
+    if (r.clash.length) {
+      const some = names(r.clash), one = r.clash.length === 1;
+      const a = await this.pick(`You changed ${some} at the same places while the team worked. What now?`, [
+        { key: 'm', label: `Put in everything else, and keep my version of ${one ? 'this file' : 'these files'}`, best: true }, { key: 't', label: `Take the team's version of ${one ? 'it' : 'them'}. trio keeps a copy of mine` }, { key: 'n', label: 'No, keep the work and do nothing' }]);
+      if (a === 'n') { this.note('info', 'Your files are as they were. The work is kept: /finish asks again, /diff shows it.'); return; }
+      const clash = r.clash; r = await git.put(base, to, clash);
+      if (!r.err) { if (a === 't') { took = clash; for (const f of took) if (existsSync(join(git.root, f))) { mkdirSync(dirname(this.mine(run, f)), { recursive: true }); cpSync(join(git.root, f), this.mine(run, f)); } await git.overwrite(to, took); } else kept = clash; }
+    }
+    if (r.err) { this.note('error', `The work could not be put into your files, so nothing was changed: ${short(r.err, 300)}\nIt is kept: /finish tries again, /diff shows it.`); return; }
+    for (const [n, c] of [['start', base], ['end', to]] as const) await git.must(['update-ref', `refs/trio/${run.id}/${n}`, c]);
+    const extra = this.bringExtra(run), all = [...r.files, ...took]; run.placed = { base, commit: to, at: new Date().toISOString(), files: all.length, kept, took, ...(extra.length ? { extra } : {}) }; run.status = 'merged'; this.save();
+    const open = await this.half(run); await this.clean(run, open); await this.forgetOld();
+    if (open.length) this.note('warn', `Not in your folder, but kept: the unfinished code of ${open.map((id) => `${id} in ${this.wt(run, id)}`).join(', ')}`);
+    if (kept.length) this.note('warn', `Your version stayed in ${names(kept)}, so the team's changes there are missing. /diff shows them.`);
+    if (took.length) this.note('info', `Your version of ${names(took)} is saved in ${dirname(this.mine(run, 'x'))}.`);
+    if (all.some((f) => /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|uv\.lock)$/.test(f))) this.note('info', `Packages changed. To get them here too: !${this.project.setup ?? 'npm install'}`);
+    const doubt = this.doubt(run); if (doubt) this.note('warn', `Look at it before you rely on it: ${doubt}.`);
+    this.note('ok', all.length ? `In your folder now: ${names(all)}. Nothing was committed. /undo takes it back.` : 'Your folder has all of this already.');
+    if (git.store && this.wantsGit(run.goal, run.notes, run.startBranch)) this.note('info', 'This folder has no git, so there is nothing to commit to. If you want that, write: set up git here and commit it');
+  }
+  /** Keys and .env files are never committed, so they do not come along with the work. They are kept when a copy goes away... */
+  private async keepExtra(run: Run, dir: string): Promise<void> {
+    for (const f of await this.git!.notInGit(dir)) try { const to = join(this.extras(run), f); mkdirSync(dirname(to), { recursive: true, mode: 0o700 }); cpSync(join(dir, f), to); } catch { /* gone in the meantime */ }
+    this.keepAside(run);
+  }
+  private keepAside(run: Run): void {
+    const from = this.extras(run); this.git!.aside = { from, files: existsSync(from) ? readdirSync(from, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => relative(from, join(e.parentPath, e.name)).replace(/\\/g, '/')) : [] };
+  }
+  /** ...and a new one goes into your folder at the end. One you have yourself always stays yours. */
+  private bringExtra(run: Run): string[] {
+    this.keepAside(run); const { from, files: all } = this.git!.aside, root = this.git!.root; this.git!.aside = { from: '', files: [] };
+    const fresh = all.filter((f) => !existsSync(join(root, f))), yours = all.filter((f) => !fresh.includes(f) && !readFileSync(join(root, f)).equals(readFileSync(join(from, f))));
+    for (const f of fresh) { mkdirSync(dirname(join(root, f)), { recursive: true }); cpSync(join(from, f), join(root, f)); }
+    if (fresh.length) this.note('info', `Also new in your folder: ${names(fresh)}. Keys belong in there, so never share ${fresh.length === 1 ? 'it' : 'them'}.`);
+    if (yours.length) { const to = join(this.store, 'runs', run.id, 'theirs'); for (const f of yours) { mkdirSync(dirname(join(to, f)), { recursive: true, mode: 0o700 }); cpSync(join(from, f), join(to, f)); } this.note('warn', `The team also wrote ${names(yours)}, but you have your own, and that stays. Theirs is in ${to}.`); }
+    return fresh;
+  }
+  private extras(run: Run): string { return join(HOME, 'wt', run.id, 'extra'); }
+  /** Where your own version of a file is kept when the team's one replaced it. */
+  private mine(run: Run, file: string): string { return join(this.store, 'runs', run.id, 'yours', file); }
+  /** What git needs for /undo is kept for the last twenty. */
+  private async forgetOld(): Promise<void> {
+    for (const r of this.savedRuns().filter((x) => x.placed).sort((a, b) => b.placed!.at.localeCompare(a.placed!.at)).slice(20)) for (const n of ['start', 'end']) await this.git!.try(['update-ref', '-d', `refs/trio/${r.id}/${n}`]);
   }
 
   /** Everything asked for was finding something out. There is nothing to merge, so the answer is the result. */
@@ -1036,8 +1129,8 @@ export class Team extends EventEmitter {
       const r = await this.json(m, { label: 'report', prompt: P.closing(run, '(none, and that is right for these tasks)', '- not run, because nothing changed', lines), cwd: main, access: 'read' }, S.Closing).then((x) => x.value, (e: Error) => { if (e instanceof StoppedError) throw e; this.note('warn', `${NAMES[m.vendor]} wrote no summary: ${short(e.message, 500)}`); return null; });
       if (r) this.send({ t: 'msg', who: m.vendor, role: 'manager', text: `**${r.headline}**\n${r.changed.map((x) => `- ${x}`).join('\n')}${r.caveats.length ? `\n\n**Know this first**\n${r.caveats.map((x) => `- ${x}`).join('\n')}` : ''}` });
     }
-    run.status = 'reported'; this.save(); await this.clean(run);
-    this.note('ok', 'Finished. No file had to change, so there is nothing to merge.');
+    const extra = this.bringExtra(run); run.status = 'reported'; this.save(); await this.clean(run);
+    this.note('ok', extra.length ? 'Finished.' : 'Finished. No file had to change.');
   }
 
   /** The whole result, seen by AIs other than the manager: two in a full council, one in a light one. Returns the serious problems, or null when nobody could look. */
@@ -1048,7 +1141,7 @@ export class Team extends EventEmitter {
     if (!before) this.phase('Final review', `${who.map((v) => NAMES[v]).join(' and ')} check everything together`);
     await git.restore(main);
     const tasks = run.tasks.map((s) => `- ${s.id} ${run.plan!.tasks.find((t) => t.id === s.id)!.title}: ${s.status === 'merged' ? 'done' : s.status}`).join('\n');
-    const prompt = `${P.finalReview(run, tasks, await git.diff(main, run.base), this.report(run, cs), before, this.ruleFiles())}\n\n${P.ONLY_LOOK}`, found: string[] = [];
+    const prompt = `${P.finalReview(run, tasks, await git.diff(main, run.base), this.report(run, cs), before, this.ruleFiles())}${P.aside(git.aside.files)}\n\n${P.ONLY_LOOK}`, found: string[] = [];
     let answers = 0;
     await this.each(who, async (v) => {
       const r = (await this.json(this.worker(v), { label: 'final review', prompt, cwd: main, access: 'read' }, S.Review, S.reviewProblems)).value;
@@ -1071,6 +1164,10 @@ export class Team extends EventEmitter {
    * "said" is what you just typed about it. In auto mode your clear words are the answer, but work from earlier always asks.
    */
   private async offer(run: Run, said = '', earlier = false): Promise<void> {
+    // A folder without git has nothing to commit to.
+    if (this.git!.store) { await this.place(run); return; }
+    // "Ask me before you commit" is answered by a clear "commit it" now.
+    const now = wish([said]), told = now.commit === true && !now.ask;
     for (;;) {
       const git = this.git!, last = await look(git, run), want = wish([run.goal.split(ORDER)[0]!, ...run.notes, said]), { server, branch, main } = last, title = run.plan?.title ?? short(run.goal, 70);
       if (last.sent && run.done && (!main || main.done)) { this.note('info', `"${title}" is already on ${server!.name}, in ${branch}.`); return; }
@@ -1078,7 +1175,7 @@ export class Team extends EventEmitter {
       // Files that are out already cannot be held back any more.
       const keys = !last.stop && !last.sent && last.refused.length > 0;
       const no = last.stop || (keys ? `Careful: a key, login or .env file is in this work. Once it is pushed, others can have it.\n${last.refused.slice(0, 8).map((f) => `- ${f}`).join('\n')}\nBetter take it out first. You decide.` : '');
-      const how: How | null = this.atEnd ?? (!this.onItsOwn || earlier || doubt || last.named === 'order' || last.against || last.unsure || want.ask || !want.commit || !(this.gate.mode === 'auto' || this.gate.mode === 'yolo') || (want.main && main?.not) ? null : { push: want.push === true, main: want.main === true && Boolean(main) });
+      const how: How | null = this.atEnd ?? (!this.onItsOwn || earlier || doubt || last.named === 'order' || last.against || last.unsure || (want.ask && !told) || !want.commit || !(this.gate.mode === 'auto' || this.gate.mode === 'yolo') || (want.main && main?.not) ? null : { push: want.push === true, main: want.main === true && Boolean(main) });
       // The team pushed all of it already. Then there is only the paperwork left.
       if (!no && last.sent && !run.done) { await this.land(run, last, how ?? { push: true, main: false }); return; }
       if (!no && how) { if (!this.atEnd) this.note('ok', `Reviewed, and nothing serious is open. You asked for it, so trio commits it to "${branch}"${how.main ? ` and ${main!.name}` : ''}${how.push ? ' and pushes it' : ''} now.`); await this.land(run, last, how); return; }
@@ -1095,6 +1192,9 @@ export class Team extends EventEmitter {
       ] : [
         ...(last.sent ? [] : [{ key: 'p', label: `Yes, commit${quiet ? (server ? ', and do not push, as you said' : '') : ' and push'}`, best: !(want.main && both) && fine }]),
         ...(both ? [{ key: 'm', label: `${last.sent ? 'Yes,' : `Yes, commit${quiet ? '' : ' and push'}, and`} also merge to ${main.name}${want.main === false ? ' (your work order says not to)' : ''}`, best: want.main === true && fine }] : [])];
+      // Nobody asked for a commit: then the files come first, and the commit is only an offer. With doubts, "no" stays what trio recommends.
+      const only: Choice = { key: 'f', label: 'No commit, only put the files into my folder' }, wants = this.wantsGit(run.goal, [...run.notes, said], run.startBranch);
+      if (!run.done && !last.sent) { if (wants || doubt) choices.push(only); else { for (const c of choices) delete c.best; choices.unshift({ ...only, best: true }); } }
       const a = await this.decide(no ? `What now with "${title}"?` : last.sent ? `Merge "${branch}" to ${main!.name}?` : `Commit${quiet ? '' : ' and push'} to this branch?`, [...choices, ...(keys ? [] : [{ key: 'n', label: 'No, keep the work and do nothing', best: no ? false : doubt }])], this.lastBody(run, last, no), whole && !run.done ? 'Change something first (or write "branch: name" or "message: text")' : 'Write "branch: name" or "message: text", or ask about it');
       if ('text' in a) {
         const set = /^\s*(?:commit\s+)?(branch|message)\s*[:=]\s*([\s\S]+)$/i.exec(a.text), named = set && set[1]!.toLowerCase() === 'branch' ? branchIn(`branch: ${set[2]!.trim()}`) : null;
@@ -1103,6 +1203,7 @@ export class Team extends EventEmitter {
         run.notes.push(a.text); run.status = 'building'; delete run.reviewed; delete run.checked; this.save(); await this.finish(run, a.text); return;
       }
       if (a.key === 'n') { this.note('info', `Nothing was committed. The work is kept: /finish asks again, /diff shows it, /discard throws it away.`); return; }
+      if (a.key === 'f') { await this.place(run); return; }
       if (a.key === 'b') { run.branch = away; this.save(); continue; }
       if (a.key === 'u') { run.reviewed = tip!; this.save(); continue; }
       if (a.key === 'j') { await this.merge(); return; }
@@ -1130,7 +1231,7 @@ export class Team extends EventEmitter {
       if (x.moved) run.merge = { before: x.moved.before, commit: x.commit, at: run.done.at, ...(x.moved.branch === run.startBranch ? {} : { branch: x.moved.branch }) };
       this.save();
     });
-    const open = await this.half(run); await this.clean(run, open);
+    const open = await this.half(run); this.bringExtra(run); await this.clean(run, open);
     if (open.length) this.note('warn', `Not in the commit, but kept: the unfinished code of ${open.map((id) => `${id} in ${this.wt(run, id)}`).join(', ')}`);
     const where = [last.branch, ...(l.main ? [last.main!.name] : [])].join(' and ');
     for (const p of l.problems) this.note('error', p);
@@ -1160,7 +1261,8 @@ export class Team extends EventEmitter {
   async reopen(which = ''): Promise<void> {
     this.git ??= await this.findGit(); if (!this.git) throw new Error('This folder is not a git project.');
     const all = [...this.waiting(), ...await this.late()], id = which.trim().toLowerCase(); let found = id ? all.find((r) => r.id === id) : all.length === 1 ? all[0] : undefined;
-    if (!all.length) { this.note('info', 'No finished work is waiting here.'); return; }
+    const back = id && !found ? this.savedRuns().find((r) => r.id === id && r.status === 'undone' && r.placed) : undefined; if (back) { this.run = this.take(back); await this.place(this.run); return; }
+    if (!all.length) { this.note('info', 'No finished work is waiting here. To commit what is in your folder, just write: commit it'); return; }
     if (id && !found) throw new Error(`No work with the number "${which.trim()}" is waiting here. Waiting: ${all.map((r) => r.id).join(', ')}`);
     const about = (r: Run): string => `${r.id} ${short(r.plan?.title ?? r.goal, 60)} (${r.done ? (r.done.pushed ? 'pushed, not in the main branch' : 'committed, not pushed') : r.status === 'ready' ? 'finished' : `${r.tasks.filter((t) => t.status === 'merged').length} of ${r.tasks.length} tasks done`})`;
     if (!found) { const key = await this.pick('Which work do you want to finish?', [...all.slice(0, 9).map((r, i) => ({ key: String(i + 1), label: about(r) })), { key: 'n', label: 'None' }]); found = all[Number(key) - 1]; if (!found) return; }
@@ -1175,11 +1277,16 @@ export class Team extends EventEmitter {
     }
     await this.offer(run, '', true);
   }
-  async diff(): Promise<string> { const r = this.need(); return this.git!.diff(this.wt(r, 'main'), r.base, 20_000); }
+  async diff(): Promise<string> {
+    const p = this.run?.placed; if (p) { this.git ??= await this.findGit(); return (await this.git!.must(['diff', '--no-color', p.base, p.commit])).slice(0, 20_000); }
+    const r = this.need(); return this.git!.diff(this.wt(r, 'main'), r.base, 20_000);
+  }
   private need(): Run { if (!this.run || !this.git || !existsSync(this.wt(this.run, 'main'))) throw new Error('There is no team result to use. Start one, or /resume an old one.'); return this.run; }
   async merge(): Promise<void> {
+    if (this.run?.placed) { this.note('info', 'That work is in your files already. To commit it, just write: commit it'); return; }
     if (this.run?.status === 'reported') { this.note('info', 'That run changed no file, so there is nothing to merge.'); return; }
     this.run = this.take(this.need());
+    if (this.git!.store && this.run.status === 'ready') { await this.place(this.run); return; }
     const run = this.run, git = this.git!, now = await git.branch(), last = run.status === 'ready' ? await look(git, run) : null;
     if (run.status === 'merged') { this.note('info', 'That result is already in your branch. /undo takes it out again.'); return; }
     if (run.status !== 'ready') throw new Error(`The team has not finished yet.${run.tasks.some((t) => t.status === 'merged') ? ' /finish takes what is done so far.' : ''}`);
@@ -1198,7 +1305,8 @@ export class Team extends EventEmitter {
   async undo(): Promise<void> {
     this.git ??= await this.findGit();
     const git = this.git;
-    const saved = this.savedRuns().filter((r) => r.status === 'merged' && r.merge).sort((a, b) => b.merge!.at.localeCompare(a.merge!.at))[0];
+    const at = (r: Run): string => r.placed?.at ?? r.merge?.at ?? '', saved = this.savedRuns().filter((r) => r.status === 'merged' && at(r)).sort((a, b) => at(b).localeCompare(at(a)))[0];
+    if (git && saved?.placed) { await this.takeOut(this.take(saved)); return; }
     const aside = git && !saved ? this.savedRuns().find((r) => r.status === 'merged' && r.done && !r.merge) : undefined;
     if (aside) { this.note('info', `"${aside.plan?.title ?? short(aside.goal, 70)}" is only in the branch ${aside.done!.branch}, not in the one you are on. To take it away, delete that branch.`); return; }
     if (!git || !saved?.merge) { this.note('info', 'There is no merge by the team to undo.'); return; }
@@ -1219,6 +1327,23 @@ export class Team extends EventEmitter {
     if (now === start) run.status = 'undone'; this.keep(run); this.emit('event', { t: 'tick' });
     this.note('ok', `"${title}" is out of ${now}. Nothing was pushed. To bring it back: ${open ? `git reset ${before.slice(0, 10)}, then git merge ${commit.slice(0, 10)}` : back ? `git merge ${commit.slice(0, 10)}` : 'git revert HEAD'}`);
   }
+  /** /undo for work that is in your files: only what the team changed goes out again. No commit is touched. */
+  private async takeOut(run: Run): Promise<void> {
+    const git = this.git!, p = run.placed!, title = run.plan?.title ?? short(run.goal, 70); if (this.run?.id === run.id) this.run = run;
+    if (!(await git.hash(p.commit)) || !(await git.hash(p.base))) { this.note('info', `"${title}" is too old to be taken back.`); return; }
+    const a = await this.pick(`Undo "${title}"?`, [{ key: 'n', label: 'No, keep it' }, { key: 'y', label: 'Yes, take it out' }], 'The changes of the team go out of your files. What you changed yourself stays, and no commit is touched.');
+    if (a !== 'y') { this.note('info', 'Nothing was changed.'); return; }
+    let r = await git.put(p.commit, p.base, [...p.kept, ...p.took]);
+    if (r.clash.length) {
+      const b = await this.pick(`${names(r.clash)} changed at the same places since then. What now?`, [{ key: 'm', label: 'Take back everything else, and leave these as they are', best: true }, { key: 'n', label: 'No, leave everything as it is' }]);
+      if (b === 'n') { this.note('info', 'Nothing was changed.'); return; }
+      r = await git.put(p.commit, p.base, [...p.kept, ...p.took, ...r.clash]);
+    }
+    if (r.err) throw new Error(`Could not undo: ${short(r.err, 300)}. Your files are as they were.`);
+    for (const f of p.took) if (existsSync(this.mine(run, f))) cpSync(this.mine(run, f), join(git.root, f));
+    run.status = 'undone'; this.keep(run); this.emit('event', { t: 'tick' });
+    this.note('ok', `"${title}" is out of your files.${p.extra?.length ? ` ${names(p.extra)} stayed.` : ''} /finish ${run.id} puts it back in.`);
+  }
   private savedRuns(): Run[] {
     const dir = join(this.store, 'runs');
     return existsSync(dir) ? readdirSync(dir).map((d) => readJson<Run>(join(dir, d, 'run.json'))).filter((r): r is Run => r !== null) : [];
@@ -1226,7 +1351,7 @@ export class Team extends EventEmitter {
   async discard(): Promise<void> {
     if (!this.run) { this.note('info', 'There is nothing to throw away.'); return; }
     const run = this.run = this.take(this.run);
-    if (run.status === 'merged' || run.status === 'undone') { this.note('info', 'That run is already in your branch. /undo takes it out again.'); return; }
+    if (run.status === 'merged' || run.status === 'undone') { this.note('info', 'That work is in your project already. /undo takes it out again.'); return; }
     this.git ??= await this.findGit();
     run.status = 'discarded'; this.save(); await this.clean(run); this.run = null;
     this.note('ok', 'Thrown away. Your branch was never touched.');
@@ -1235,7 +1360,7 @@ export class Team extends EventEmitter {
     const git = this.git; if (!git) return;
     for (const n of ['plan', 'main', ...run.tasks.map((t) => t.id).filter((x) => !keep.includes(x))]) await git.removeWorktree(this.wt(run, n));
     for (const n of ['main', ...run.tasks.map((t) => t.id).filter((x) => !keep.includes(x))]) await git.try(['branch', '-D', `trio/${run.id}/${n}`]);
-    if (!keep.length) await git.try(['update-ref', '-d', `refs/trio/${run.id}/start`]);
+    if (!keep.length && !run.placed) await git.try(['update-ref', '-d', `refs/trio/${run.id}/start`]);
     if (!keep.length) try { rmSync(join(HOME, 'wt', run.id), { recursive: true, force: true }); } catch { /* only an empty folder */ }
   }
   forgetChats(): void { this.chats = {}; this.seen = {}; }

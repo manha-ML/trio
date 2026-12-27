@@ -147,6 +147,9 @@ const forms = (part: string): string[] => [part, plainNames(part), unwrap(part),
 const moving = (raw: string): string[] => pieces(raw).map((x) => x.part).filter((part) => forms(part).some((x) => HISTORY.some((re) => re.test(x))));
 /** What only moves the branch of the folder it runs in: a commit, a new branch, bringing another branch in. Written plainly, with nothing hidden in it. */
 const HERE = /^git(?:\.exe)?\s+(?:-c\s+user\.\w+=\S+\s+)*(?:(?:commit|merge|cherry-pick|revert|am)(?=\s|$)|pull(?!\S)(?!.*:)|rebase(?:\s+--(?:continue|abort|skip)|\s+\w[\w./-]*)?\s*$|(?:checkout\s+-b|switch\s+(?:-c|--create))\s+\w)/i;
+const SAVES = [new RegExp(`^(?:\\w+=\\S*\\s+)*&?\\s*${GIT}(?:add|stage|commit|push|send-pack)(?=\\s|$|["';&|)])`, 'i'), at('gh|glab|hub', String.raw`\s+(?:(?:pr|mr|release)\s+create|repo\s+(?:create|sync)|sync|push|pull-request)\b`)];
+/** The parts of a command that stage, commit or push. That is for the user to ask for. */
+export const saving = (raw: string): string[] => pieces(raw).map((x) => x.part).filter((part) => forms(part).some((x) => SAVES.some((re) => re.test(x))));
 export const movesBranches = (raw: string): boolean => moving(raw).length > 0;
 /** The parts of a command that reach further than their own folder: a push, a pull request, a tag, another branch of yours. */
 export const reaching = (raw: string): string[] => moving(raw).filter((part) => !HERE.test(part) || /[$`]/.test(part));

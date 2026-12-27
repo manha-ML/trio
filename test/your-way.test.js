@@ -27,11 +27,9 @@ test('in auto mode something that looks like a key in your own open changes stil
   assert.match(fine.text(), /with 1 that you changed and did not commit yet: notes\.txt\. Nothing is committed now/); assert.match(fine.text(), /Committed \w+ to main\. Nothing was pushed\. Before it went the file you had not committed yourself, as a commit of its own\./, 'you are told that your own file went along');
 });
 
-test('a folder without git: trio suggests it, and a "no" means one AI does the work right there', async () => {
-  const chat = (v, o) => { writeFileSync(join(o.cwd, 'made.txt'), 'x'); return 'done'; };
-  const no = await make({ chat }, { 'not a git project': 'n' }); rmSync(join(no.repo.dir, '.git'), { recursive: true, force: true }); await no.team.start(() => no.team.team('Build a shop'));
-  assert.equal(no.log.length, 1, no.text()); assert.equal(no.log[0].access, 'write'); assert.equal(no.log[0].cwd, no.repo.dir); assert.match(no.log[0].prompt, /Build a shop/); assert.ok(existsSync(join(no.repo.dir, 'made.txt'))); assert.ok(!existsSync(join(no.repo.dir, '.git')));
-  const yes = await make({}, { 'not a git project': 'y', 'to this branch': 'n' }); rmSync(join(yes.repo.dir, '.git'), { recursive: true, force: true }); await yes.team.start(() => yes.team.team('Build a shop')); assert.equal(yes.team.run.status, 'ready', yes.text()); assert.throws(() => yes.repo.g('rev-parse', '-q', '--verify', 'HEAD'), 'git is there, and nothing is committed');
+test('a folder without git: the whole team works there too, without a question, and git is never put into it', async () => {
+  const t = await make({}, {}); rmSync(join(t.repo.dir, '.git'), { recursive: true, force: true }); await t.team.start(() => t.team.team('Build a shop'));
+  assert.ok(!t.host.asked.some((q) => /git/i.test(q)), t.host.asked.join('\n')); assert.equal(t.team.run.status, 'merged', t.text()); assert.ok(existsSync(join(t.repo.dir, 'src/pay.js'))); assert.ok(!existsSync(join(t.repo.dir, '.git')));
 });
 
 test('"commit and push it" about your own files is simply done, without a plan and without a lecture', async () => {

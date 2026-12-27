@@ -1,6 +1,6 @@
 // Two trio windows, on one computer or one project, must not undo or break each other's work.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -13,7 +13,7 @@ const { lock } = await import('../dist/core/lock.js');
 
 test('a run that another window works on cannot be taken over, until that window is gone', async () => {
   const t = await make({}, { 'to this branch': 'n' });
-  await t.team.start(() => t.team.team('Build a shop')); assert.equal(t.team.run.status, 'ready', t.text());
+  await t.team.start(() => t.team.team('Build a shop and commit it')); assert.equal(t.team.run.status, 'ready', t.text());
   const dir = join(projectDir(t.repo.dir), 'runs', t.team.run.id), file = join(dir, 'open.lock');
   assert.ok(!existsSync(file), 'it is given back when the work is done');
   const other = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });
@@ -60,6 +60,6 @@ test('new key files stay out of a commit and you are told, also in the very firs
   assert.ok(await git.commitAll(repo.dir, 'more')); assert.deepEqual(told.sort(), ['.env.live', '.env.staging', '[ab].pem', 'e2e/.env.staging', 'server.pem']);
   assert.deepEqual(repo.g('ls-files').trim().split('\n').sort(), ['.npmrc', 'a.txt', 'b.txt', 'test/fake.pem']);
   assert.equal(await git.commitAll(repo.dir, 'nothing left'), false, 'only secrets are left, so there is no commit and no error');
-  const { mkdtempSync } = await import('node:fs'), { tmpdir } = await import('node:os'), dir = mkdtempSync(join(tmpdir(), 'trio-new-')), fresh = await Git.init(dir);
+  const { mkdtempSync } = await import('node:fs'), { tmpdir } = await import('node:os'), dir = mkdtempSync(join(tmpdir(), 'trio-new-')), fresh = new Git(dir); execFileSync('git', ['init', '-q', '-b', 'main', dir]);
   writeFileSync(join(dir, '.env.prod'), 'x'); writeFileSync(join(dir, 'a'), 'x'); assert.ok(await fresh.commitAll(dir, 'First commit')); assert.equal((await fresh.must(['ls-files'])).trim(), 'a');
 });

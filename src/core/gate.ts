@@ -7,7 +7,7 @@ import { IMAGES } from './images.js';
 import { inside, locked, namedPaths, withoutTools } from './reach.js';
 import { redact } from './redact.js';
 import { MIND } from './tally.js';
-import { classify, movesBranches, parts, reaching, rememberable, secretFile, unwrap } from './risk.js';
+import { classify, movesBranches, parts, reaching, rememberable, saving, secretFile, unwrap } from './risk.js';
 import type { ActionRequest, Host, Mode, Verdict } from './types.js';
 export { inside };
 
@@ -35,6 +35,7 @@ const exact = (command: string, scope: Scope | null): { key?: string; scope?: Sc
 export const TALK = 'discussion';
 /** Where the AIs and trio keep their settings and logins. A change there could switch off the questions themselves. */
 const PRIVATE = [HOME, ...['.trio', '.claude', '.claude.json', '.codex', '.gemini', '.antigravity'].map((x) => join(homedir(), x))];
+const unasked = (push: boolean): string => `The user has not asked for a ${push ? 'push, so nothing is pushed' : 'commit, so nothing is added or committed'}. That is no error and nothing is missing: leave ${push ? 'the work on this computer' : 'your changes in the files'} and go on with your task. Do not try it another way and do not ask for it. If you think they did ask for it, tell them to write: ${push ? 'commit and push it' : 'commit it'}`;
 /** Git commands that send work to a server. */
 const SENDS = /\b(push|send-pack|gh|glab|hub)\b/i;
 const COPIES = join(HOME, 'wt'), COPY = /^(cp|copy|xcopy|robocopy|copy-item|cpi)\b/i, MOVE = /^(mv|move|move-item|mi|ren|rename|rename-item)\b/i;
@@ -50,13 +51,16 @@ export class Gate {
   waiting(vendor: string, label: string): boolean { return [...this.pending].some((r) => r.vendor === vendor && r.label === label); }
   /** In auto mode: why a git command of the team still needs your yes, going by your own words. The team knows them. */
   limit: (part: string) => string | null = () => null;
+  /** Did the user ask for that, a commit or a push? The team knows their words. Without that an AI may not do it, and nobody is bothered with a question. */
+  asked: (r: ActionRequest, push: boolean, part?: string) => boolean = () => true;
   /** Files with keys or logins that this git command would send out. */
   leaks: (cwd: string, command: string) => Promise<string[]> = async () => [];
   /** "kept": the rules you saved for this project, and where a new one goes. */
   constructor(public mode: Mode, public host: Host, private log: (r: ActionRequest, v: Verdict, how: string) => void = () => {}, private kept: { rules: string[]; save: (key: string, on: boolean) => void; /** the project's own folder */ root?: string } = { rules: [], save: () => {} }) { for (const k of kept.rules) this.remembered.add(k); }
 
   decide(r: ActionRequest): Decision {
-    const readOnly = r.access === 'read' || this.mode === 'plan';
+    const readOnly = r.access === 'read' || this.mode === 'plan', saves = !readOnly && r.kind === 'command' && this.hereabouts(r) ? saving(r.command ?? '') : [];
+    const no = saves.find((x) => !this.asked(r, SENDS.test(x), x)); if (no) return { d: 'deny', why: unasked(SENDS.test(no) && this.asked(r, false)) };
     if (this.mode === 'yolo' && !readOnly) return { d: 'allow' };
     const risk = r.kind === 'command' ? classify(r.command ?? '') : null;
     const paths = r.kind === 'command' ? namedPaths(r.command ?? '', r.cwd) : r.paths ?? [];
@@ -111,6 +115,11 @@ export class Gate {
     if (r.kind === 'fetch') return this.mode === 'ask' ? this.ask('fetch') : { d: 'allow' };
     if (this.mode === 'auto') return REMOVES.test(r.title) || /\b(drop|truncate)\s+(table|database|schema)\b|\bdelete\s+from\b/i.test(r.detail ?? '') ? { d: 'ask', risky: 'may delete something' } : { d: 'allow' };
     return this.ask(`tool:${r.title.split(' ')[0]}`);
+  }
+  /** Is it about this project? In a throwaway folder of its own, as for a test, an AI may use git as it likes. */
+  private hereabouts(r: ActionRequest): boolean {
+    const there = [...(r.command ?? '').matchAll(/(?:\s-C|\bcd(?:\s+\/d)?|\bpushd|\bset-location(?:\s+-(?:literal)?path)?)\s+("[^"]+"|'[^']+'|[^\s"';&|)]+)/gi)].map((m) => namedPaths(`cat ${m[1]}`, r.cwd)[0]).filter((p) => p !== undefined);
+    return !there.length || there.some((p) => this.own(r).some((d) => inside(d, p) || inside(p, d)));
   }
   /** The folders an AI works in: where it is now, and the project itself. */
   private own(r: ActionRequest): string[] { return this.kept.root ? [r.cwd, this.kept.root] : [r.cwd]; }

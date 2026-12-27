@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { appendFileSync, mkdtempSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -27,7 +28,7 @@ test('a chat is saved outside the project, and only once something is said', () 
 test('chats from before "git init" are still there after it, however the folder is spelled', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'trio-plain-'));
   new History(realpathSync(dir)).add(you('hello before git'));
-  await Git.init(dir);
+  execFileSync('git', ['init', '-q', '-b', 'main', dir]);
   const { root } = await Git.find(dir); // git answers with forward slashes, also on Windows
   assert.equal(History.list(root).length, 1); assert.equal(History.dir(root), History.dir(dir));
 });

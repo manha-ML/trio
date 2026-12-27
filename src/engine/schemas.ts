@@ -130,6 +130,8 @@ export interface Run {
   branch?: string;
   /** The joined work as the last check and review saw it, and how the checks went. Only this gets committed. */
   reviewed?: string; checked?: { cmd: string; ok: boolean }[];
+  /** The work is in your files, not committed. "kept": files where your version stayed. "took": files where the team's version replaced yours, which is saved in the folder of the run. */
+  placed?: { base: string; commit: string; at: string; files: number; kept: string[]; took: string[]; /** new files that are never committed, such as a .env */ extra?: string[] };
   /** The one clean commit trio made of it, and how far it went. */
   done?: { branch: string; commit: string; pushed: boolean; main: boolean; /** there was one to push to */ server: boolean; at: string };
 }

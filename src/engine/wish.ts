@@ -2,7 +2,7 @@
 export interface Wish { commit?: boolean; push?: boolean; /** also bring it into the main branch */ main?: boolean; /** you want to be asked or shown something first */ ask?: boolean }
 
 /** Words that make it a request to the team, and not "the user clicks commit" or "the last commit". */
-const ASKS = String.raw`(?:^|\b(?:and|then|please|also|finally|lastly|afterwards?|just|only|now|do|or|git|you\s+(?:should|must|can|will|may)|(?:you|sure|remember|want|need|have)\s+to)\s+|[&+/]\s*)`;
+const ASKS = String.raw`(?:^|\b(?:and|then|please|also|finally|lastly|afterwards?|just|only|now|do|or|you\s+(?:should|must|can|will|may)|(?:you|sure|remember|want|need|have)\s+to)\s+|[&+/]\s*)(?:(?:run\s+)?git\s+)?`;
 const NAME = String.raw`(?:origin/)?[\w.-]+/[\w./-]+`, MAIN = String.raw`(?:main|master|trunk)`;
 const TARGET = String.raw`(?:(?:the|this|my|our)\s+)?(?:(?:same|current|remote|new)\s+)?(?:${MAIN}|origin|remote|upstream|github|gitlab|bitbucket|git|repo\w*|branch|develop\w*|dev|it|${NAME})\b`;
 /** "on a new branch", "in github": places that can only mean git. */
@@ -24,6 +24,8 @@ const NO = (w: string): RegExp => new RegExp(String.raw`\b(?:do\s+not|don['’]?
 const NOT = { commit: NO('commit'), push: NO('push'), main: NO('(?:merge|merging|fast[- ]?forward)') };
 /** "Don't forget to push" and "not only commit but also push" forbid nothing. Every reader below goes through this first. */
 const meant = (text: string): string => text
+  // "Can you commit it?" is a request, not a question about git.
+  .replace(/(?:^|(?<=[.;!?,\n]\s*))(?:(?:ok|okay|and|now|please)[\s,]+)?(?:can|could|would|will)\s+you\s+((?:(?!\bor\b)[^?.;!\n])*)\?/gi, 'please $1.')
   .replace(/\b(?:do\s+not|don['’]?t|dont|never)\s+(?:ever\s+)?(?:forget|hesitate|fail|neglect|omit|miss)(?:\s+to\b|\s*:|(?=\s+(?:the|a|that)\b))/gi, 'please')
   .replace(/\b(?:do\s+not|don['’]?t|dont)\s+(?:just|only|merely)\b/gi, 'please').replace(/\bnot\s+(?:only|just)\b/gi, ' ');
 const REF = String.raw`([\w][\w./-]*[\w])`, QUOTE = '[`"\']', NEVER = String.raw`\b(?:do\s+not|don['’]?t|dont|never|not|without)\b`;
@@ -83,8 +85,18 @@ export function wish(texts: string[]): Wish {
 }
 const FRESH = String.raw`(?:(?:a|another)\s+(?:\w+\s+)?|(?:new|separate|fresh)\s+(?:git\s+|feature\s+)?)branch\b(?!\s+(?:protection|names?|list|menu|office|page|picker)\b)`;
 const NOFRESH = new RegExp(String.raw`\b(?:no|not|never|don['’]?t|dont|without)\s+(?:(?!but\b|instead\b|and\b|use\b)\w+\s+){0,3}${FRESH}`, 'gi');
+/** A branch in git, and not one of your shops: the words behind it decide. "Create a new branch form" is about your product. */
+const FORK = String.raw`(?:(?:(?:an?|another|the|your|its|my)\s+)?(?:(?:new|separate|fresh|different|own|feature|git|side|topic)\s+){1,3}|an?\s+|another\s+)branch\b`;
+const THEN = String.raw`(?=\s*$|\s*[.,:;!?()"'${'`'}]|\s+(?:called|named|first|please|instead|again|too|yourself)\b|\s+(?:and|then|to)\s+(?:then\s+)?(?:commit|push|put|do|work|start|build|make|implement|switch|merge|add|use|fix|ship)\b|\s+(?:from|off)\s+(?:main|master|trunk|develop\w*|dev|here|this|it|origin|(?:the\s+)?(?:current|latest|last|main))\b|\s+for\s+(?:this|it|that|the\s+(?:work|feature|fix|changes?|task))\b|\s+with\s+(?:(?:the|my|your|these|this)\s+)?(?:changes?|work|code)\b|\s+[\w.]*[-_/][\w./-]*\w(?=\s*$|[,.]|\s+(?:and|then)\b))`;
+const PRODUCT = String.raw`(?!\s+(?:protection|names?|list|menu|offices?|pages?|picker|forms?|selector|screens?|dashboard|reports?|managers?|cards?|buttons?|dialog|modal|tables?|views?|tabs?|fields?|records?|rows?|wizard|settings?|admin|users?|types?|model|entity|api|endpoint|module|section|codes?|ids?|details?|locations?|staff|stock)\b)`;
+const THING = String.raw`(?:\s+(?:it|this|that|them|everything|all(?:\s+of\s+(?:it|this))?|(?:the|my|your|these|this|our)\s+(?:\w+\s+)?(?:work|changes?|code|fix|feature|task|results?)))?`;
+const FORKS = [
+  new RegExp(`${ASKS}(?:create|make|open|start|use)\\s+${FORK}${THEN}`, 'i'), new RegExp(`\\b(?:on|in|using)\\s+(?:(?:an?|the|your|its)\\s+)?(?:new|separate|fresh)\\s+(?:(?:git|feature)\\s+)?branch\\b${PRODUCT}`, 'i'),
+  new RegExp(`\\bon\\s+${FORK}${THEN}`, 'i'), new RegExp(`\\b(?:commit|push|put|merge|work|do|save|ship|switch|bring|move)${THING}\\s+(?:only\\s+)?(?:on|in|to|onto|into|under|from)\\s+${FORK}${THEN}`, 'i')];
 /** "On a new branch" without a name: then trio has to find one. */
-export const newBranch = (text: string): boolean => meant(text).split(/[.;!?\n]+(?=\s|$)/).some((x) => new RegExp(String.raw`\b(?:on|to|onto|in|into|from|under|use|using|create|make|open|start)\s+${FRESH}`, 'i').test(x.replace(NOFRESH, ' ')));
+export const newBranch = (text: string): boolean => meant(text).split(/[.;!?\n]+(?=\s|$)/).some((x) => { const y = x.replace(NOFRESH, ' '); return FORKS.some((re) => re.test(y)) || y.split(',').some((z) => FORKS[0]!.test(z.trim())); });
+/** The other branch your words send the work to, or nothing. "Fields: name, branch: text" names none. */
+export const toBranch = (texts: string[], here = ''): string | null => [...texts].reverse().map((t) => { const n = branchIn(t); return n && (n.includes('/') ? !/\b(?:fields?|columns?|props?|inputs?)\b/i.test(t) : /\b(?:commit|push|git|merge|checkout|switch)/i.test(t) || /\b(?:on|to|onto|in|use)\s+(?:(?:the|an?)\s+)?(?:new\s+)?(?:branch\b|["'`])/i.test(t)) ? n : null; }).find((n) => n && n !== here) ?? null;
 const RULED = new RegExp(String.raw`${NEVER}(?:\s+(?!(?:and|then|but)\b)\w+){0,4}?\s+(?:to|on|onto|into)\s+(?:the\s+)?(?:branch\s+)?(?:origin[\s/]+)?${QUOTE}?${REF}`, 'gi');
 /**
  * The safety net under all the reading above: do your words speak of another branch than "here"? When no name was understood
@@ -99,6 +111,31 @@ export function elsewhere(texts: string[], here: string, exists: (name: string) 
     if (/\b(?:on|to|onto|into|in|from)\s+(?:a|an|another|its|their|some|one)\s+(?:\w+\s+){0,2}branch\b/i.test(x)) return true;
     return [...x.matchAll(new RegExp(String.raw`\b(?:to|on|onto|into)\s+(?:the\s+)?(?:branch\s+)?(?:origin[\s/]+)?${QUOTE}?${REF}`, 'gi'))].map((m) => plainName(m[1]!)).some((n) => n !== here && (exists(n) || (n.includes('/') && !/\.\w{1,5}(?:\/|$)/.test(n))));
   }));
+}
+const DONT = /\b(?:do\s+not|don['’]?t|dont|never|not|no|without)\b/i, DATA = /\b(?:database|db|table)\b/i, ASKED = /\b(?:how|why|button|click\w*)\b|^\W*what\b|\?\s*$/i;
+/** Requests that "wish" does not read as clear ones, but that need git: "commit the login fix", "save it in git", "resolve the merge conflicts". */
+const LOCAL = [
+  new RegExp(`${ASKS}commit(?![\\w-])(?!\\s+(?:messages?|history|hash|hooks?|logs?|ids?|graph|list|status|button)\\b)`, 'i'),
+  new RegExp(`${ASKS}(?:save|check|put|store|keep|track|stage)\\b[^.;!?\\n]{0,40}\\b(?:in|into|to|with|under)\\s+(?:(?:the|my|our|a)\\s+)?(?:git|version\\s+control)\\b`, 'i'),
+  new RegExp(`${ASKS}stage\\s+(?:it|them|everything|all(?:\\s+(?:files|changes))?|(?:the|my|these)\\s+(?:files?|changes?))(?=\\s*$|[,.]|\\s+(?:and|then)\\b)`, 'i'),
+  new RegExp(`${ASKS}(?:rebase\\b|(?:cherry-?pick|revert|squash|amend)\\b[^.;!?\\n]{0,40}\\bcommits?\\b|merge\\b[^.;!?\\n]{0,60}\\b(?:in|on)?to\\s+(?:the\\s+)?(?:main|master|trunk|develop)\\b)`, 'i'),
+  new RegExp(`\\b(?:commit|push|put|move|save|bring|merge)${THING}\\s+(?:on|in|to|onto|into)\\s+(?:the\\s+)?(?:branch\\s+)?[\\w.-]+/[\\w./-]+(?:\\s+branch)?(?=\\s*$|[,.]|\\s+(?:and|then)\\b)`, 'i'), /\bmerge\s+conflicts?\b/i, /^\W*(?:(?:please|now|then|just|ok)\s+)*(?:run\s+)?git\s+(?:add|stage|commit|merge|rebase|cherry-pick)\b/i];
+/** The same for work that goes out: "put it on github", "make a PR", "ship it". Push notifications and publish buttons are not meant. */
+const LAST = String.raw`(?=\s*$|\s*[,.:;!)]|\s+(?:and|then|now|please|when|once|after|if|for\s+me|too|again)\b|\s+to\s+(?:production|prod|staging|vercel|netlify|heroku|railway|fly|aws|azure|gcp|firebase|cloudflare|npm|the\s+(?:store|web|server|cloud))\b)`;
+const SITE = String.raw`(?:it|this|that|them|everything|all(?:\s+of\s+it)?|(?:the|my|our|this)\s+(?:\w+\s+)?(?:app|site|website|project|work|code|changes?|repo\w*|files?))`, HOST = String.raw`(?:git\s?hub|gitlab|bitbucket)`;
+const ONLINE = [
+  new RegExp(`${ASKS}push(?![\\w-])(?!\\s+(?:notif|messag|event|alert|data|items?|updates?|button|api))[^.;!?\\n]{0,40}\\b(?:branch|commits?|tags?|origin|remote|${HOST}|repo\\w*|upstream|main|master)${LAST}`, 'i'),
+  new RegExp(`${ASKS}(?:open|make|create|raise|send|submit|file)\\s+(?:me\\s+)?(?:(?:an?|the)\\s+)?(?:(?:new|draft)\\s+)?(?:pull[\\s-]?request|merge\\s+request|PR|MR)(?:${LAST}|(?=\\s+(?:for|with|to|against|on|from|titled|instead)\\b))`, 'i'),
+  new RegExp(`${ASKS}(?:put|get|bring|upload|publish|send|share|post)\\s+${SITE}\\s+(?:up\\s+)?(?:on|to|onto|in|into)\\s+(?:(?:the|my|our)\\s+)?${HOST}\\b`, 'i'),
+  new RegExp(`${ASKS}(?:create|make|open|set\\s+up)\\s+(?:me\\s+)?(?:an?|the|my)\\s+(?:(?:new|private|public)\\s+){0,2}(?:repo\\w*\\s+(?:for\\s+(?:it|this)\\s+)?(?:on|in)\\s+${HOST}|${HOST}\\s+repo\\w*)${LAST}`, 'i'),
+  new RegExp(`${ASKS}(?:(?:put|get|bring|make|take)\\s+${SITE}|go)\\s+(?:online|live)${LAST}`, 'i'),
+  new RegExp(`${ASKS}(?:deploy|ship|publish)(?:\\s+${SITE}|\\s+now)?${LAST}`, 'i'), new RegExp(`${ASKS}(?:release|publish)\\s+(?:(?:the|my|our)\\s+(?:app|project)|(?:an?|the)\\s+new\\s+version)${LAST}`, 'i')];
+/** May an AI stage and commit, or push, because of these words? "Commit it" does not allow a push. When it is not clear, the answer is no: then nothing gets lost, and the user is told what to write. */
+export function allowsGit(texts: string[], push = false): boolean {
+  const w = wish(texts); if (push ? w.push === false : w.commit === false && !w.push) return false;
+  if (w.push || (!push && (w.commit || w.main || texts.some(newBranch)))) return true;
+  const plain = texts.flatMap((t) => meant(t).replace(/```[\s\S]*?(?:```|$)/g, ' ').split(/[.;!]+(?=\s|$)|(?<=\?)|\n/)).map((x) => x.trim()).filter((x) => x && !OTHER.test(x) && !ASKED.test(x) && !DONT.test(x) && !DATA.test(x));
+  return plain.some((x) => ONLINE.some((re) => re.test(x)) || (!push && LOCAL.some((re) => re.test(x))));
 }
 /** Is this message about nothing else than committing, pushing or merging? */
 export const onlyWish = (text: string): boolean => /\b(?:commit|push|merge)\b/i.test(text) && text.length < 90

@@ -30,21 +30,21 @@ test('work that is not accepted can go on with your own words, and the reviewer 
 
 test('before merging you can ask for a change in your own words, and it is reviewed again', async () => {
   const t = await make({ 'joint fix': (v, o) => { assert.match(o.prompt, /The user wants:\n"""\nMake it blue/); writeFileSync(join(o.cwd, 'src', 'blue.js'), 'blue\n'); return j({ status: 'done', summary: 'blue', verified: [], left_out: [], question: null }); } }, { 'to this branch': own('Make it blue', 'p') });
-  const cards = watch(t); await t.team.start(() => t.team.solo('add the types'));
+  const cards = watch(t); await t.team.start(() => t.team.solo('add the types and commit it'));
   assert.equal(cards('to this branch').length, 2); assert.match(best(cards('to this branch')[0]), /^p reviewed/); assert.ok(existsSync(join(t.repo.dir, 'src/blue.js'))); assert.ok(t.log.some((x) => x.label === 'final review' && x.prompt.includes('Make it blue')));
 });
 
 test('trio recommends by what really happened, and never vouches for work with doubts', async () => {
-  const t = await make({ 'final review': () => bad('it leaks'), 'joint fix': () => j({ status: 'done', summary: 'tried', verified: [], left_out: [], question: null }) }, { 'to this branch': 'n' }); let cards = watch(t); await t.team.start(() => t.team.team('shop'));
+  const t = await make({ 'final review': () => bad('it leaks'), 'joint fix': () => j({ status: 'done', summary: 'tried', verified: [], left_out: [], question: null }) }, { 'to this branch': 'n' }); let cards = watch(t); await t.team.start(() => t.team.team('shop, and commit it'));
   assert.equal(best(cards('to this branch')[0]), 'n something serious is still open'); assert.equal(best(cards('Build this?')[0]), 's');
-  const one = await make({}, { 'to this branch': 'n' }); for (const v of ['gpt', 'gemini']) one.team.auth[v] = { installed: true, signedIn: false, subscription: false }; cards = watch(one); await one.team.start(() => one.team.solo('add the types')); assert.equal(best(cards('to this branch')[0]), 'n no other AI looked at all of it');
+  const one = await make({}, { 'to this branch': 'n' }); for (const v of ['gpt', 'gemini']) one.team.auth[v] = { installed: true, signedIn: false, subscription: false }; cards = watch(one); await one.team.start(() => one.team.solo('add the types and commit it')); assert.equal(best(cards('to this branch')[0]), 'n no other AI looked at all of it');
   const no = await make({ 'gpt:sign-off': () => j({ agree: false, blocking: 'unsafe', bids: [] }) }, { 'Build this?': 'k' }); cards = watch(no); await no.team.start(() => no.team.team('shop')); assert.equal(best(cards('Build this?')[0]), 'c someone on the team disagrees');
 });
 
 test('an own answer to any other question is talked over, and the question comes back', async () => {
-  const t = await make({ discussion: (v, o) => { assert.equal(o.access, 'read'); return 'Set it up, it is only a folder.'; } }, { 'not a git project': own('What happens to my files?', 'y'), 'Build this?': 'k' });
-  rmSync(join(t.repo.dir, '.git'), { recursive: true, force: true }); await t.team.start(() => t.team.team('shop'));
-  const talk = t.log.find((x) => x.label === 'discussion'); assert.match(talk.prompt, /What happens to my files\?/); assert.match(talk.prompt, /not a git project[\s\S]*one AI works right here/); assert.match(t.text(), /only a folder/); assert.equal(t.host.asked.filter((q) => /not a git project/.test(q) && !/Your own/.test(q)).length, 2);
+  const t = await make({ discussion: (v, o) => { assert.equal(o.access, 'read'); return 'It only runs your own tests.'; } }, { 'trio runs these commands itself': own('What do they do to my files?', 'y') }, { mode: 'edits', files: { 'package.json': '{"scripts":{"test":"node -e 0"}}' } });
+  await t.team.start(() => t.team.solo('add the types'));
+  const talk = t.log.find((x) => x.label === 'discussion'); assert.match(talk.prompt, /What do they do to my files\?/); assert.match(talk.prompt, /trio runs these commands itself[\s\S]*Change them/); assert.match(t.text(), /only runs your own tests/); assert.equal(t.host.asked.filter((x) => /trio runs these commands itself/.test(x) && !/Your own/.test(x)).length, 2);
 });
 
 async function screen(over = {}, o = {}) {

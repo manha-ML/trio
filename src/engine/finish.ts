@@ -105,7 +105,7 @@ export interface Landed { commit: string; pushed: boolean; main: boolean; /** yo
 export async function land(git: Git, run: Run, last: Last, how: How, made: (l: Landed) => void): Promise<Landed> {
   const here = await git.branch(), commit = last.commit ?? await git.single(last.tree, last.start, last.message), own = run.own ? { base: run.base, from: run.own.from } : null;
   const first = await git.forward(last.branch, commit, last.steps, own);
-  if (!first.ok) throw new Error(`Nothing was committed or pushed: ${short(first.err)}${here === last.branch ? '\nThe work is kept. Commit your own changes or put them away, then /finish.' : ''}`);
+  if (!first.ok) throw new Error(`Nothing was committed or pushed: ${short(first.err)}${here === last.branch ? '\nThe work is kept. /finish asks again, and there you can also take only the files, without a commit.' : ''}`);
   const l: Landed = { commit, pushed: run.done?.pushed ?? false, main: run.done?.main ?? false, moved: first.moved ? { branch: last.branch, before: first.moved } : null, problems: [] };
   made(l);
   const main = how.main ? last.main?.name : undefined;
